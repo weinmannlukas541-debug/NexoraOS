@@ -1,11 +1,16 @@
 export interface NexoraUser {
-  uid: string;
+  id: string;
   username: string;
   phoneNumber: string;
   wallpaper: string;
   themeMode: 'light' | 'dark';
   isSetupComplete: boolean;
-  clearedBeforeMs: number;
+  createdAt: number;
+}
+
+export interface AuthState {
+  user: NexoraUser | null;
+  isAdmin: boolean;
 }
 
 export interface StoreApp {
@@ -13,28 +18,26 @@ export interface StoreApp {
   name: string;
   description: string;
   iconData: string;
-  htmlContent?: string;
-  createdBy: string;
+  createdAt: number;
   isInstalled: boolean;
 }
 
 export interface InstalledApp {
   id: string;
-  appId: string;
   name: string;
   description: string;
   iconData: string;
+  installedAt: number;
 }
 
 export interface ChatPartner {
-  conversationId: string;
-  uid: string;
+  id: string;
   username: string;
   phoneNumber: string;
   lastMessageType: 'text' | 'voice';
   lastMessagePreview: string;
-  lastMessageAtMs: number;
-  expiresAtMs: number;
+  lastMessageAt: number;
+  expiresAt: number;
 }
 
 export interface ChatMessage {
@@ -44,11 +47,11 @@ export interface ChatMessage {
   senderUsername: string;
   senderPhone: string;
   type: 'text' | 'voice';
-  textContent: string;
-  audioData: string;
-  durationSec: number;
-  createdAtMs: number;
-  expiresAtMs: number;
+  textContent: string | null;
+  audioData: string | null;
+  durationSec: number | null;
+  createdAt: number;
+  expiresAt: number;
 }
 
 export interface WallpaperOption {
@@ -57,8 +60,6 @@ export interface WallpaperOption {
   src: string;
   isDarkBackdrop: boolean;
 }
-
-export const DEFAULT_WALLPAPER = '/src/assets/images/wallpaper_aurora_blue_1796757571298.jpg';
 
 export const BUILTIN_WALLPAPERS: WallpaperOption[] = [
   {

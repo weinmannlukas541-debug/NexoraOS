@@ -1,14 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { onAuthStateChanged } from 'firebase/auth';
-import {
-  collection,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  where,
-} from 'firebase/firestore';
 import {
   BatteryFull,
   Check,
@@ -19,15 +10,9 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { auth, db } from './firebase';
-import { handleFirestoreError, OperationType } from './lib/firestoreErrors';
-import {
-  checkIsFirestoreAdmin,
-  ensureUserProfile,
-  fetchStoreAppHtml,
-} from './lib/nexoraDb';
 import { AuthGate } from './components/AuthGate';
 import { SetupAssistant } from './components/SetupAssistant';
+import { SupabaseSetupScreen } from './components/SupabaseSetupScreen';
 import { AppStoreApp } from './components/AppStoreApp';
 import { MessagesApp } from './components/MessagesApp';
 import { SettingsApp } from './components/SettingsApp';
@@ -37,8 +22,14 @@ import {
   SafeAppIcon,
   SettingsIcon,
 } from './components/SystemIcons';
-import { formatPhoneNumber } from './lib/api';
-import { InstalledApp, NexoraUser, StoreApp } from './types';
+import { apiFetch, formatPhoneNumber } from './lib/api';
+import {
+  AuthState,
+  ChatMessage,
+  InstalledApp,
+  NexoraUser,
+  StoreApp,
+} from './types';
 
 type ActiveApp =
   | { kind: 'home' }
@@ -47,6 +38,12 @@ type ActiveApp =
   | { kind: 'settings' }
   | { kind: 'custom'; id: string; name: string; htmlContent: string };
 
+interface HealthStatus {
+  ready: boolean;
+  supabaseUrl: string;
+  schemaSql?: string;
+}
+
 function getDeviceModeLabel(width: number): string {
   if (width < 640) return 'Smartphone-Ansicht';
   if (width < 1024) return 'Tablet-Ansicht';
@@ -54,17 +51,21 @@ function getDeviceModeLabel(width: number): string {
 }
 
 export default function App() {
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<NexoraUser | null>(null);
-  const [isFirestoreAdmin, setIsFirestoreAdmin] = useState(false);
-  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
+  const [booting, setBooting] = useState(true);
+  const [supabaseSetup, setSupabaseSetup] = useState<{
+    supabaseUrl: string;
+    schemaSql: string;
+  } | null>(null);
 
-  const [rawStoreApps, setRawStoreApps] = useState<
-    Array<Omit<StoreApp, 'isInstalled'>>
-  >([]);
+  const [user, setUser] = useState<NexoraUser | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  const [storeApps, setStoreApps] = useState<StoreApp[]>([]);
   const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
   const [activeApp, setActiveApp] = useState<ActiveApp>({ kind: 'home' });
   const [launchingId, setLaunchingId] = useState<string | null>(null);
+  const [incomingMessage, setIncomingMessage] = useState<ChatMessage | null>(null);
+  const [unreadMessages, setUnreadMessages] = useState(0);
 
   const [now, setNow] = useState(() => new Date());
   const [viewportWidth, setViewportWidth] = useState(() =>
@@ -96,127 +97,138 @@ export default function App() {
     };
   }, []);
 
-  // Auth Readiness Gate
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (!fbUser) {
-        setUser(null);
-        setIsFirestoreAdmin(false);
-        setIsAdminUnlocked(false);
-        setRawStoreApps([]);
-        setInstalledApps([]);
-        setActiveApp({ kind: 'home' });
-        setAuthReady(true);
-        return;
-      }
-
-      try {
-        const [profile, adminFlag] = await Promise.all([
-          ensureUserProfile(fbUser),
-          checkIsFirestoreAdmin(fbUser),
-        ]);
-        setUser(profile);
-        setIsFirestoreAdmin(adminFlag);
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setAuthReady(true);
-      }
-    });
-
-    return unsubscribe;
+  const refreshStore = useCallback(async () => {
+    const res = await apiFetch<{ apps: StoreApp[] }>('/api/store/apps');
+    setStoreApps(res.apps || []);
   }, []);
 
-  // Live Firestore subscriptions gated on authReady && user.uid
-  const uid = user?.uid;
+  const refreshInstalled = useCallback(async () => {
+    const res = await apiFetch<{ apps: InstalledApp[] }>('/api/apps/installed');
+    setInstalledApps(res.apps || []);
+  }, []);
+
+  const bootSession = useCallback(async () => {
+    try {
+      const health = await apiFetch<HealthStatus>('/api/health');
+      if (!health.ready) {
+        setSupabaseSetup({
+          supabaseUrl: health.supabaseUrl,
+          schemaSql: health.schemaSql || '',
+        });
+        return;
+      }
+      setSupabaseSetup(null);
+
+      const auth = await apiFetch<AuthState>('/api/auth/me');
+      setUser(auth.user);
+      setIsAdmin(Boolean(auth.isAdmin));
+
+      if (auth.user) {
+        await Promise.all([refreshStore(), refreshInstalled()]);
+      } else {
+        setStoreApps([]);
+        setInstalledApps([]);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setBooting(false);
+    }
+  }, [refreshStore, refreshInstalled]);
+
   useEffect(() => {
-    if (!authReady || !uid) return;
+    void bootSession();
+  }, [bootSession]);
 
-    const storeQuery = query(
-      collection(db, 'storeApps'),
-      where('name', '>=', ''),
-      orderBy('name', 'asc'),
-      limit(50)
-    );
-    const unsubStore = onSnapshot(
-      storeQuery,
-      (snap) => {
-        setRawStoreApps(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              name: data.name || '',
-              description: data.description || '',
-              iconData: data.iconData || '',
-              createdBy: data.createdBy || '',
-            };
-          })
-        );
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'storeApps');
-      }
-    );
+  // Live WebSocket updates for authenticated sessions
+  const userId = user?.id;
+  useEffect(() => {
+    if (!userId) return;
 
-    const installedQuery = query(
-      collection(db, 'users', uid, 'installedApps'),
-      orderBy('installedAt', 'asc'),
-      limit(50)
-    );
-    const unsubInstalled = onSnapshot(
-      installedQuery,
-      (snap) => {
-        setInstalledApps(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              appId: data.appId || d.id,
-              name: data.name || '',
-              description: data.description || '',
-              iconData: data.iconData || '',
-            };
-          })
-        );
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, `users/${uid}/installedApps`);
-      }
-    );
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let disposed = false;
+
+    const connect = () => {
+      if (disposed) return;
+      ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(String(event.data || '{}'));
+          if (msg.type === 'store:updated') {
+            void refreshStore();
+            void refreshInstalled();
+            setActiveApp((prev) =>
+              prev.kind === 'custom' && msg.deletedAppId === prev.id
+                ? { kind: 'home' }
+                : prev
+            );
+          } else if (msg.type === 'message:new' && msg.message) {
+            setIncomingMessage(msg.message as ChatMessage);
+            if (
+              msg.message.receiverId === userId &&
+              activeAppKindRef.current !== 'messages'
+            ) {
+              setUnreadMessages((n) => n + 1);
+            }
+          } else if (msg.type === 'account:reset' && msg.user) {
+            setUser(msg.user as NexoraUser);
+            setInstalledApps([]);
+            setActiveApp({ kind: 'home' });
+            void refreshStore();
+          }
+        } catch {
+          // ignore malformed event
+        }
+      };
+
+      ws.onclose = () => {
+        if (!disposed) {
+          reconnectTimer = window.setTimeout(connect, 3500);
+        }
+      };
+    };
+
+    connect();
 
     return () => {
-      unsubStore();
-      unsubInstalled();
+      disposed = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      ws?.close();
     };
-  }, [authReady, uid]);
+  }, [userId, refreshStore, refreshInstalled]);
 
-  const installedIds = useMemo(
-    () => new Set(installedApps.map((a) => a.appId)),
-    [installedApps]
-  );
+  async function handleAuthenticated(auth: AuthState) {
+    setUser(auth.user);
+    setIsAdmin(Boolean(auth.isAdmin));
+    setActiveApp({ kind: 'home' });
+    setUnreadMessages(0);
+    if (auth.user) {
+      await Promise.all([refreshStore(), refreshInstalled()]);
+    }
+  }
 
-  // Filter out apps deleted from storeApps on Home Screen too
-  const storeIds = useMemo(() => new Set(rawStoreApps.map((a) => a.id)), [rawStoreApps]);
-  const visibleInstalledApps = useMemo(
-    () => installedApps.filter((a) => storeIds.has(a.appId)),
-    [installedApps, storeIds]
-  );
-
-  const storeApps: StoreApp[] = useMemo(
-    () =>
-      rawStoreApps.map((a) => ({
-        ...a,
-        isInstalled: installedIds.has(a.id),
-      })),
-    [rawStoreApps, installedIds]
-  );
+  async function handleLogout() {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } finally {
+      setUser(null);
+      setIsAdmin(false);
+      setStoreApps([]);
+      setInstalledApps([]);
+      setActiveApp({ kind: 'home' });
+      setUnreadMessages(0);
+    }
+  }
 
   async function handleOpenCustomApp(appId: string) {
     if (launchingId) return;
     setLaunchingId(appId);
     try {
-      const app = await fetchStoreAppHtml(appId);
+      const app = await apiFetch<{ id: string; name: string; htmlContent: string }>(
+        `/api/apps/${encodeURIComponent(appId)}/launch`
+      );
       setActiveApp({
         kind: 'custom',
         id: app.id,
@@ -230,6 +242,11 @@ export default function App() {
     }
   }
 
+  function openMessages() {
+    setUnreadMessages(0);
+    setActiveApp({ kind: 'messages' });
+  }
+
   function copyOwnPhone() {
     if (!user) return;
     navigator.clipboard?.writeText(user.phoneNumber);
@@ -237,7 +254,7 @@ export default function App() {
     setTimeout(() => setCopiedPhone(false), 1800);
   }
 
-  if (!authReady) {
+  if (booting) {
     return (
       <div className="min-h-screen w-full bg-slate-950 text-white flex flex-col items-center justify-center gap-4">
         <div className="w-12 h-12 rounded-2xl border-2 border-white/20 border-t-sky-400 animate-spin" />
@@ -248,8 +265,18 @@ export default function App() {
     );
   }
 
+  if (supabaseSetup) {
+    return (
+      <SupabaseSetupScreen
+        supabaseUrl={supabaseSetup.supabaseUrl}
+        schemaSql={supabaseSetup.schemaSql}
+        onRetry={bootSession}
+      />
+    );
+  }
+
   if (!user) {
-    return <AuthGate />;
+    return <AuthGate onAuthenticated={handleAuthenticated} />;
   }
 
   if (!user.isSetupComplete) {
@@ -362,7 +389,7 @@ export default function App() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setActiveApp({ kind: 'messages' })}
+                      onClick={openMessages}
                       className="mt-3 text-left text-xs text-sky-200 hover:text-white font-medium transition-colors cursor-pointer"
                     >
                       Nachrichten öffnen & Sprachnachricht senden →
@@ -386,11 +413,16 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={() => setActiveApp({ kind: 'messages' })}
+                    onClick={openMessages}
                     className="group relative flex flex-col items-center gap-2 focus:outline-none cursor-pointer"
                   >
                     <div className="relative w-15 h-15 sm:w-16 sm:h-16 rounded-[22%] shadow-lg group-hover:scale-105 group-active:scale-95 transition-transform duration-150">
                       <MessagesIcon className="w-full h-full rounded-[22%]" />
+                      {unreadMessages > 0 && (
+                        <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1.5 rounded-full bg-rose-500 text-white text-[11px] font-bold font-mono-num flex items-center justify-center shadow">
+                          {unreadMessages}
+                        </span>
+                      )}
                     </div>
                     <span className="text-xs font-medium text-white drop-shadow-sm truncate max-w-full">
                       Nachrichten
@@ -410,11 +442,11 @@ export default function App() {
                     </span>
                   </button>
 
-                  {visibleInstalledApps.map((app) => (
+                  {installedApps.map((app) => (
                     <button
                       key={app.id}
                       type="button"
-                      onClick={() => handleOpenCustomApp(app.appId)}
+                      onClick={() => handleOpenCustomApp(app.id)}
                       className="group flex flex-col items-center gap-2 focus:outline-none cursor-pointer"
                     >
                       <div className="w-15 h-15 sm:w-16 sm:h-16 rounded-[22%] shadow-lg group-hover:scale-105 group-active:scale-95 transition-transform duration-150 overflow-hidden bg-white/10">
@@ -444,11 +476,16 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setActiveApp({ kind: 'messages' })}
+                    onClick={openMessages}
                     title="Nachrichten"
                     className="relative w-13 h-13 sm:w-14 sm:h-14 rounded-[22%] hover:scale-110 active:scale-95 transition-transform duration-150 shadow-md cursor-pointer"
                   >
-                    <MessagesIcon className="w-full h-full" />
+                    <MessagesIcon className="w-full h-full rounded-[22%]" />
+                    {unreadMessages > 0 && (
+                      <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1.5 rounded-full bg-rose-500 text-white text-[11px] font-bold font-mono-num flex items-center justify-center shadow">
+                        {unreadMessages}
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -472,28 +509,33 @@ export default function App() {
             >
               {activeApp.kind === 'store' && (
                 <AppStoreApp
-                  uid={user.uid}
                   storeApps={storeApps}
+                  onRefreshStore={refreshStore}
+                  onRefreshInstalled={refreshInstalled}
                   onOpenApp={handleOpenCustomApp}
                 />
               )}
 
-              {activeApp.kind === 'messages' && <MessagesApp user={user} />}
+              {activeApp.kind === 'messages' && (
+                <MessagesApp user={user} incomingMessage={incomingMessage} />
+              )}
 
               {activeApp.kind === 'settings' && (
                 <SettingsApp
                   user={user}
-                  isFirestoreAdmin={isFirestoreAdmin}
-                  isAdminUnlocked={isAdminUnlocked}
-                  installedApps={visibleInstalledApps}
+                  isAdmin={isAdmin}
+                  installedApps={installedApps}
                   storeApps={storeApps}
                   deviceModeLabel={deviceModeLabel}
                   onUserUpdated={setUser}
-                  onAdminUnlockedChanged={setIsAdminUnlocked}
+                  onAdminChanged={setIsAdmin}
+                  onRefreshStore={refreshStore}
+                  onRefreshInstalled={refreshInstalled}
                   onResetComplete={(resetUser) => {
                     setUser(resetUser);
                     setActiveApp({ kind: 'home' });
                   }}
+                  onLogout={handleLogout}
                 />
               )}
 

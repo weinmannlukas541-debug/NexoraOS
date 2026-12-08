@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { signOut } from 'firebase/auth';
 import {
   Check,
   Cloud,
@@ -13,26 +12,16 @@ import {
   RotateCcw,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   Sun,
   Trash2,
   Upload,
 } from 'lucide-react';
-import { auth } from '../firebase';
 import {
   apiFetch,
   compressImageFile,
   formatPhoneNumber,
   readFileAsText,
 } from '../lib/api';
-import {
-  deleteStoreApp,
-  publishStoreApp,
-  resetUserDevice,
-  seedStarterAppsForAdmin,
-  uninstallStoreApp,
-  updateUserPreferences,
-} from '../lib/nexoraDb';
 import {
   BUILTIN_WALLPAPERS,
   InstalledApp,
@@ -43,26 +32,30 @@ import { SafeAppIcon } from './SystemIcons';
 
 interface SettingsAppProps {
   user: NexoraUser;
-  isFirestoreAdmin: boolean;
-  isAdminUnlocked: boolean;
+  isAdmin: boolean;
   installedApps: InstalledApp[];
   storeApps: StoreApp[];
   deviceModeLabel: string;
   onUserUpdated: (user: NexoraUser) => void;
-  onAdminUnlockedChanged: (unlocked: boolean) => void;
+  onAdminChanged: (isAdmin: boolean) => void;
+  onRefreshStore: () => Promise<void>;
+  onRefreshInstalled: () => Promise<void>;
   onResetComplete: (user: NexoraUser) => void;
+  onLogout: () => Promise<void>;
 }
 
 export function SettingsApp({
   user,
-  isFirestoreAdmin,
-  isAdminUnlocked,
+  isAdmin,
   installedApps,
   storeApps,
   deviceModeLabel,
   onUserUpdated,
-  onAdminUnlockedChanged,
+  onAdminChanged,
+  onRefreshStore,
+  onRefreshInstalled,
   onResetComplete,
+  onLogout,
 }: SettingsAppProps) {
   const [copied, setCopied] = useState(false);
   const [adminPasscode, setAdminPasscode] = useState('');
@@ -92,8 +85,11 @@ export function SettingsApp({
   async function updatePrefs(patch: { wallpaper?: string; themeMode?: 'light' | 'dark' }) {
     setPrefError('');
     try {
-      const updated = await updateUserPreferences(user, patch);
-      onUserUpdated(updated);
+      const res = await apiFetch<{ user: NexoraUser }>('/api/account/preferences', {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      onUserUpdated(res.user);
     } catch (err) {
       setPrefError(
         err instanceof Error ? err.message : 'Einstellung konnte nicht gespeichert werden.'
@@ -106,8 +102,8 @@ export function SettingsApp({
     if (!file) return;
     setPrefError('');
     try {
-      const dataUrl = await compressImageFile(file, 1080, 0.78);
-      if (dataUrl.length > 820_000) {
+      const dataUrl = await compressImageFile(file, 1280, 0.84);
+      if (dataUrl.length > 2_000_000) {
         setPrefError('Das Bild ist zu groß. Bitte ein kleineres Bild auswählen.');
         return;
       }
@@ -124,12 +120,12 @@ export function SettingsApp({
     setAdminError('');
     setAdminLoading(true);
     try {
-      await apiFetch<{ ok: boolean }>('/api/admin/login', {
+      await apiFetch<{ isAdmin: boolean }>('/api/admin/login', {
         method: 'POST',
         body: JSON.stringify({ passcode: adminPasscode }),
       });
       setAdminPasscode('');
-      onAdminUnlockedChanged(true);
+      onAdminChanged(true);
     } catch (err) {
       setAdminError(err instanceof Error ? err.message : 'Anmeldung fehlgeschlagen.');
     } finally {
@@ -137,9 +133,13 @@ export function SettingsApp({
     }
   }
 
-  function handleAdminLogout() {
-    onAdminUnlockedChanged(false);
-    setShowNewAppForm(false);
+  async function handleAdminLogout() {
+    try {
+      await apiFetch('/api/admin/logout', { method: 'POST' });
+    } finally {
+      onAdminChanged(false);
+      setShowNewAppForm(false);
+    }
   }
 
   async function handleHtmlFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -152,8 +152,8 @@ export function SettingsApp({
     }
     try {
       const text = await readFileAsText(file);
-      if (text.length > 500_000) {
-        setUploadError('HTML-Datei darf maximal 500 KB groß sein.');
+      if (text.length > 2_200_000) {
+        setUploadError('HTML-Datei darf maximal 2,2 MB groß sein.');
         return;
       }
       setHtmlFileName(file.name);
@@ -168,8 +168,8 @@ export function SettingsApp({
     if (!file) return;
     setUploadError('');
     try {
-      const dataUrl = await compressImageFile(file, 256, 0.85);
-      if (dataUrl.length > 420_000) {
+      const dataUrl = await compressImageFile(file, 256, 0.88);
+      if (dataUrl.length > 1_200_000) {
         setUploadError('App-Bild ist zu groß.');
         return;
       }
@@ -197,19 +197,24 @@ export function SettingsApp({
 
     setUploading(true);
     try {
-      await publishStoreApp(user.uid, {
-        name: appName,
-        description: appDesc,
-        iconData,
-        htmlContent,
+      await apiFetch('/api/admin/apps', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: appName,
+          description: appDesc,
+          iconData,
+          htmlContent,
+          fileName: htmlFileName,
+        }),
       });
+      await onRefreshStore();
       setAppName('');
       setAppDesc('');
       setHtmlFileName('');
       setHtmlContent('');
       setIconData('');
       setShowNewAppForm(false);
-      setUploadSuccess('App wurde erfolgreich in den Cloud App Store hochgeladen.');
+      setUploadSuccess('App wurde erfolgreich in den Supabase App Store hochgeladen.');
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Upload fehlgeschlagen.');
     } finally {
@@ -217,42 +222,40 @@ export function SettingsApp({
     }
   }
 
-  async function handleSeedStarterApps() {
-    setUploadError('');
-    setUploadSuccess('');
-    try {
-      await seedStarterAppsForAdmin(user.uid);
-      setUploadSuccess('Beispiel-Apps (Taschenrechner & Notizblock) wurden hinzugefügt.');
-    } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'Aktion fehlgeschlagen.');
-    }
-  }
-
   async function handleDeleteStoreApp(appId: string) {
     setUploadError('');
     try {
-      await deleteStoreApp(appId);
+      await apiFetch(`/api/admin/apps/${encodeURIComponent(appId)}`, {
+        method: 'DELETE',
+      });
+      await Promise.all([onRefreshStore(), onRefreshInstalled()]);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'App konnte nicht gelöscht werden.');
     }
   }
 
   async function handleUninstallUserApp(appId: string) {
-    await uninstallStoreApp(user.uid, appId);
+    try {
+      await apiFetch(`/api/apps/${encodeURIComponent(appId)}/uninstall`, {
+        method: 'DELETE',
+      });
+      await Promise.all([onRefreshStore(), onRefreshInstalled()]);
+    } catch (err) {
+      setPrefError(err instanceof Error ? err.message : 'App konnte nicht entfernt werden.');
+    }
   }
 
   async function handleResetDevice() {
     setResetting(true);
     try {
-      const updated = await resetUserDevice(user);
-      onResetComplete(updated);
+      const res = await apiFetch<{ user: NexoraUser }>('/api/account/reset', {
+        method: 'POST',
+      });
+      await Promise.all([onRefreshStore(), onRefreshInstalled()]);
+      onResetComplete(res.user);
     } finally {
       setResetting(false);
     }
-  }
-
-  async function handleSignOut() {
-    await signOut(auth);
   }
 
   return (
@@ -318,8 +321,8 @@ export function SettingsApp({
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4">
               <div className="text-xs text-slate-500 dark:text-slate-400">Cloud-Server</div>
               <div className="text-base font-semibold mt-0.5 flex items-center gap-1.5">
-                <Cloud className="w-4 h-4 text-sky-500" />
-                <span>Firebase Cloud (Kostenlos)</span>
+                <Cloud className="w-4 h-4 text-emerald-500" />
+                <span>Supabase Cloud (Kostenlos)</span>
               </div>
             </div>
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4">
@@ -415,14 +418,14 @@ export function SettingsApp({
               <div>
                 <h2 className="text-lg font-display font-bold">Als Admin anmelden</h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {isAdminUnlocked
-                    ? 'Admin-Zugriff aktiv · HTML-Apps im Cloud App Store hochladen & löschen'
-                    : 'Melde dich als Admin an, um HTML-Apps im App Store zu veröffentlichen.'}
+                  {isAdmin
+                    ? 'Admin-Zugriff aktiv · HTML-Apps im App Store hochladen & löschen'
+                    : 'Melde dich als Admin an, um neue HTML-Apps in den App Store hochzuladen.'}
                 </p>
               </div>
             </div>
 
-            {isAdminUnlocked && (
+            {isAdmin && (
               <button
                 type="button"
                 onClick={handleAdminLogout}
@@ -433,7 +436,7 @@ export function SettingsApp({
             )}
           </div>
 
-          {!isAdminUnlocked ? (
+          {!isAdmin ? (
             <form onSubmit={handleAdminLogin} className="flex flex-col sm:flex-row gap-3">
               <input
                 type="password"
@@ -450,38 +453,21 @@ export function SettingsApp({
                 {adminLoading ? 'Prüfe...' : 'Als Admin anmelden'}
               </button>
             </form>
-          ) : !isFirestoreAdmin ? (
-            <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-4 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
-              Admin-Passwort bestätigt, jedoch besitzt dein aktueller Google-Account keine Schreibrechte auf den App Store in den Sicherheitsregeln. Melde dich mit dem Projekt-Inhaber-Account an.
-            </div>
           ) : (
             <div className="space-y-5 pt-2">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowNewAppForm((v) => !v);
-                      setUploadError('');
-                      setUploadSuccess('');
-                    }}
-                    className="h-11 px-5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white font-semibold text-sm flex items-center gap-2 transition-colors cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>Neue App</span>
-                  </button>
-
-                  {storeApps.length === 0 && (
-                    <button
-                      type="button"
-                      onClick={handleSeedStarterApps}
-                      className="h-11 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Sparkles className="w-4 h-4 text-sky-500" />
-                      <span>Starter-Apps laden</span>
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNewAppForm((v) => !v);
+                    setUploadError('');
+                    setUploadSuccess('');
+                  }}
+                  className="h-11 px-5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white font-semibold text-sm flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Neue App</span>
+                </button>
 
                 <span className="text-xs text-slate-500 dark:text-slate-400">
                   Nur HTML-Dateien (.html / .htm)
@@ -680,7 +666,7 @@ export function SettingsApp({
               </button>
               <button
                 type="button"
-                onClick={handleSignOut}
+                onClick={onLogout}
                 className="flex-1 h-12 px-5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors"
               >
                 <LogOut className="w-4 h-4" />

@@ -1,12 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
-import {
-  collection,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  where,
-} from 'firebase/firestore';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUp,
@@ -22,19 +14,18 @@ import {
   Trash2,
   UserPlus,
 } from 'lucide-react';
-import { db } from '../firebase';
-import { formatPhoneNumber } from '../lib/api';
-import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
-import {
-  getConversationId,
-  lookupUserByPhone,
-  purgeExpiredMessagesInConv,
-  sendChatMessage,
-} from '../lib/nexoraDb';
+import { apiFetch, formatPhoneNumber } from '../lib/api';
 import { ChatMessage, ChatPartner, NexoraUser } from '../types';
 
 interface MessagesAppProps {
   user: NexoraUser;
+  incomingMessage: ChatMessage | null;
+}
+
+interface PartnerSummary {
+  id: string;
+  username: string;
+  phoneNumber: string;
 }
 
 function formatDuration(sec: number | null): string {
@@ -140,13 +131,9 @@ function VoiceBubble({
   );
 }
 
-export function MessagesApp({ user }: MessagesAppProps) {
+export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
   const [threads, setThreads] = useState<ChatPartner[]>([]);
-  const [activePartner, setActivePartner] = useState<{
-    uid: string;
-    username: string;
-    phoneNumber: string;
-  } | null>(null);
+  const [activePartner, setActivePartner] = useState<PartnerSummary | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [textInput, setTextInput] = useState('');
   const [lookupInput, setLookupInput] = useState('');
@@ -166,122 +153,74 @@ export function MessagesApp({ user }: MessagesAppProps) {
   const shouldSendOnStopRef = useRef<boolean>(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
-  // Live listener for user's conversations
+  const loadThreads = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ threads: ChatPartner[] }>('/api/messages/threads');
+      setThreads(res.threads || []);
+    } catch (err) {
+      console.error(err);
+    }
+  }, []);
+
+  const loadThread = useCallback(async (partnerId: string) => {
+    try {
+      const res = await apiFetch<{ partner: PartnerSummary; messages: ChatMessage[] }>(
+        `/api/messages/thread/${encodeURIComponent(partnerId)}`
+      );
+      setActivePartner(res.partner);
+      setMessages(res.messages || []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Chat konnte nicht geladen werden.');
+    }
+  }, []);
+
   useEffect(() => {
-    const q = query(
-      collection(db, 'conversations'),
-      where('participants', 'array-contains', user.uid),
-      limit(30)
-    );
+    void loadThreads();
+  }, [loadThreads]);
 
-    const unsubscribe = onSnapshot(
-      q,
-      (snap) => {
-        const nowMs = Date.now();
-        const items: ChatPartner[] = [];
-        for (const docSnap of snap.docs) {
-          const d = docSnap.data();
-          if (typeof d.expiresAtMs === 'number' && d.expiresAtMs <= nowMs) continue;
-          if (typeof d.lastMessageAtMs === 'number' && d.lastMessageAtMs <= user.clearedBeforeMs) {
-            continue;
-          }
-          const participants: string[] = Array.isArray(d.participants) ? d.participants : [];
-          const partnerUid = participants.find((p) => p !== user.uid);
-          if (!partnerUid) continue;
-          const profile = d.participantProfiles?.[partnerUid] || {};
-          items.push({
-            conversationId: docSnap.id,
-            uid: partnerUid,
-            username: profile.username || 'Nexora-Nutzer',
-            phoneNumber: profile.phoneNumber || '0000000',
-            lastMessageType: d.lastMessageType === 'voice' ? 'voice' : 'text',
-            lastMessagePreview: d.lastMessagePreview || '',
-            lastMessageAtMs: d.lastMessageAtMs || 0,
-            expiresAtMs: d.expiresAtMs || nowMs,
-          });
-        }
-        items.sort((a, b) => b.lastMessageAtMs - a.lastMessageAtMs);
-        setThreads(items);
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'conversations');
-      }
-    );
-
-    return unsubscribe;
-  }, [user.uid, user.clearedBeforeMs]);
-
-  // Live listener for messages in the active conversation
-  const activePartnerUid = activePartner?.uid;
+  const activePartnerId = activePartner?.id;
   useEffect(() => {
-    if (!activePartnerUid) {
+    if (!activePartnerId) {
       setMessages([]);
       return;
     }
+    void loadThread(activePartnerId);
+  }, [activePartnerId, loadThread]);
 
-    const convId = getConversationId(user.uid, activePartnerUid);
-    const msgPath = `conversations/${convId}/messages`;
-    const q = query(
-      collection(db, 'conversations', convId, 'messages'),
-      orderBy('createdAtMs', 'asc'),
-      limit(100)
-    );
-
-    const unsubscribe = onSnapshot(
-      q,
-      (snap) => {
-        const nowMs = Date.now();
-        const active: ChatMessage[] = [];
-        const expired: ChatMessage[] = [];
-
-        for (const d of snap.docs) {
-          const data = d.data();
-          const msg: ChatMessage = {
-            id: d.id,
-            senderId: data.senderId,
-            receiverId: data.receiverId,
-            senderUsername: data.senderUsername,
-            senderPhone: data.senderPhone,
-            type: data.type === 'voice' ? 'voice' : 'text',
-            textContent: data.textContent || '',
-            audioData: data.audioData || '',
-            durationSec: typeof data.durationSec === 'number' ? data.durationSec : 1,
-            createdAtMs: data.createdAtMs || 0,
-            expiresAtMs: data.expiresAtMs || 0,
-          };
-
-          if (msg.expiresAtMs <= nowMs) {
-            expired.push(msg);
-          } else if (msg.createdAtMs > user.clearedBeforeMs) {
-            active.push(msg);
-          }
-        }
-
-        setMessages(active);
-        if (expired.length > 0) {
-          void purgeExpiredMessagesInConv(convId, expired);
-        }
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, msgPath);
-      }
-    );
-
-    return unsubscribe;
-  }, [user.uid, user.clearedBeforeMs, activePartnerUid]);
+  // Handle real-time WebSocket message push
+  useEffect(() => {
+    if (!incomingMessage) return;
+    void loadThreads();
+    if (
+      activePartnerId &&
+      ((incomingMessage.senderId === activePartnerId && incomingMessage.receiverId === user.id) ||
+        (incomingMessage.senderId === user.id && incomingMessage.receiverId === activePartnerId))
+    ) {
+      setMessages((prev) =>
+        prev.some((m) => m.id === incomingMessage.id) ? prev : [...prev, incomingMessage]
+      );
+    }
+  }, [incomingMessage, activePartnerId, user.id, loadThreads]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, activePartnerUid]);
+  }, [messages.length, activePartnerId]);
 
   async function handleStartNewChat(e: React.FormEvent) {
     e.preventDefault();
     setLookupError('');
+    const clean = lookupInput.replace(/[\s-]/g, '');
+    if (!clean) {
+      setLookupError('Bitte eine Nummer eingeben.');
+      return;
+    }
     try {
-      const partner = await lookupUserByPhone(lookupInput, user.uid);
+      const res = await apiFetch<{ partner: PartnerSummary }>(
+        `/api/messages/lookup/${encodeURIComponent(clean)}`
+      );
       setShowNewChat(false);
       setLookupInput('');
-      setActivePartner(partner);
+      setActivePartner(res.partner);
     } catch (err) {
       setLookupError(err instanceof Error ? err.message : 'Nummer nicht gefunden.');
     }
@@ -294,8 +233,19 @@ export function MessagesApp({ user }: MessagesAppProps) {
     setSending(true);
     setError('');
     try {
-      await sendChatMessage(user, activePartner, { type: 'text', textContent: text });
+      const res = await apiFetch<{ message: ChatMessage }>('/api/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          receiverPhone: activePartner.phoneNumber,
+          type: 'text',
+          textContent: text,
+        }),
+      });
       setTextInput('');
+      setMessages((prev) =>
+        prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
+      );
+      void loadThreads();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Nachricht konnte nicht gesendet werden.');
     } finally {
@@ -350,11 +300,19 @@ export function MessagesApp({ user }: MessagesAppProps) {
         reader.onload = async () => {
           const audioData = String(reader.result || '');
           try {
-            await sendChatMessage(user, activePartner, {
-              type: 'voice',
-              audioData,
-              durationSec,
+            const res = await apiFetch<{ message: ChatMessage }>('/api/messages', {
+              method: 'POST',
+              body: JSON.stringify({
+                receiverPhone: activePartner.phoneNumber,
+                type: 'voice',
+                audioData,
+                durationSec,
+              }),
             });
+            setMessages((prev) =>
+              prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
+            );
+            void loadThreads();
           } catch (err) {
             setError(
               err instanceof Error
@@ -482,14 +440,14 @@ export function MessagesApp({ user }: MessagesAppProps) {
             </div>
           ) : (
             threads.map((t) => {
-              const active = activePartner?.uid === t.uid;
+              const active = activePartner?.id === t.id;
               return (
                 <button
-                  key={t.conversationId}
+                  key={t.id}
                   type="button"
                   onClick={() =>
                     setActivePartner({
-                      uid: t.uid,
+                      id: t.id,
                       username: t.username,
                       phoneNumber: t.phoneNumber,
                     })
@@ -507,7 +465,7 @@ export function MessagesApp({ user }: MessagesAppProps) {
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-sm truncate">{t.username}</span>
                       <span className="text-[11px] text-slate-400 font-mono-num shrink-0">
-                        {formatTime(t.lastMessageAtMs)}
+                        {formatTime(t.lastMessageAt)}
                       </span>
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
@@ -561,7 +519,7 @@ export function MessagesApp({ user }: MessagesAppProps) {
                 </div>
               ) : (
                 messages.map((m) => {
-                  const isMine = m.senderId === user.uid;
+                  const isMine = m.senderId === user.id;
                   return (
                     <div
                       key={m.id}
@@ -587,7 +545,7 @@ export function MessagesApp({ user }: MessagesAppProps) {
                         )}
                       </div>
                       <span className="mt-1 px-1 text-[10px] text-slate-400 font-mono-num">
-                        {formatTime(m.createdAtMs)} · {remainingHoursText(m.expiresAtMs)}
+                        {formatTime(m.createdAt)} · {remainingHoursText(m.expiresAt)}
                       </span>
                     </div>
                   );

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { CheckCircle2, Download, ExternalLink, Search, Trash2, X } from 'lucide-react';
-import { installStoreApp, uninstallStoreApp } from '../lib/nexoraDb';
+import { apiFetch } from '../lib/api';
 import { APP_STORE_BANNER, StoreApp } from '../types';
 import { SafeAppIcon } from './SystemIcons';
 
@@ -11,12 +11,18 @@ interface InstallJob {
 }
 
 interface AppStoreAppProps {
-  uid: string;
   storeApps: StoreApp[];
+  onRefreshStore: () => Promise<void>;
+  onRefreshInstalled: () => Promise<void>;
   onOpenApp: (appId: string) => void;
 }
 
-export function AppStoreApp({ uid, storeApps, onOpenApp }: AppStoreAppProps) {
+export function AppStoreApp({
+  storeApps,
+  onRefreshStore,
+  onRefreshInstalled,
+  onOpenApp,
+}: AppStoreAppProps) {
   const [query, setQuery] = useState('');
   const [installing, setInstalling] = useState<Record<string, InstallJob>>({});
   const [error, setError] = useState('');
@@ -72,7 +78,10 @@ export function AppStoreApp({ uid, storeApps, onOpenApp }: AppStoreAppProps) {
         window.clearInterval(intervalId);
         delete timersRef.current[app.id];
         try {
-          await installStoreApp(uid, app);
+          await apiFetch(`/api/apps/${encodeURIComponent(app.id)}/install`, {
+            method: 'POST',
+          });
+          await Promise.all([onRefreshStore(), onRefreshInstalled()]);
         } catch (err) {
           setError(err instanceof Error ? err.message : 'Installation fehlgeschlagen.');
         } finally {
@@ -104,7 +113,10 @@ export function AppStoreApp({ uid, storeApps, onOpenApp }: AppStoreAppProps) {
   async function handleUninstall(appId: string) {
     setError('');
     try {
-      await uninstallStoreApp(uid, appId);
+      await apiFetch(`/api/apps/${encodeURIComponent(appId)}/uninstall`, {
+        method: 'DELETE',
+      });
+      await Promise.all([onRefreshStore(), onRefreshInstalled()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Deinstallation fehlgeschlagen.');
     }
