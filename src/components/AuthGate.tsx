@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { ArrowRight, Lock, User, Smartphone } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { loginAccount, registerAccount } from '../lib/nexoraSupabase';
 import { AuthState } from '../types';
 
 interface AuthGateProps {
@@ -20,11 +20,10 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     setError('');
     setLoading(true);
     try {
-      const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
-      const res = await apiFetch<AuthState>(endpoint, {
-        method: 'POST',
-        body: JSON.stringify({ username, password }),
-      });
+      const res =
+        mode === 'register'
+          ? await registerAccount(username, password)
+          : await loginAccount(username, password);
       onAuthenticated(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Fehler bei der Anmeldung.');

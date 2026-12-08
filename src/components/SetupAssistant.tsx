@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ArrowRight, Check, Copy, ImagePlus, Moon, Phone, Sun, Sparkles } from 'lucide-react';
-import { apiFetch, compressImageFile, formatPhoneNumber } from '../lib/api';
+import { compressImageFile, formatPhoneNumber } from '../lib/api';
+import { completeDeviceSetup } from '../lib/nexoraSupabase';
 import { BUILTIN_WALLPAPERS, NexoraUser } from '../types';
 
 interface SetupAssistantProps {
@@ -39,11 +40,8 @@ export function SetupAssistant({ user, onComplete }: SetupAssistantProps) {
     setSaving(true);
     setError('');
     try {
-      const res = await apiFetch<{ user: NexoraUser }>('/api/account/setup', {
-        method: 'POST',
-        body: JSON.stringify({ wallpaper, themeMode }),
-      });
-      onComplete(res.user);
+      const updatedUser = await completeDeviceSetup(wallpaper, themeMode);
+      onComplete(updatedUser);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Einrichtung konnte nicht abgeschlossen werden.');
     } finally {

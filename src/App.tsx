@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   BatteryFull,
@@ -22,14 +22,16 @@ import {
   SafeAppIcon,
   SettingsIcon,
 } from './components/SystemIcons';
-import { apiFetch, formatPhoneNumber } from './lib/api';
+import { formatPhoneNumber } from './lib/api';
 import {
-  AuthState,
-  ChatMessage,
-  InstalledApp,
-  NexoraUser,
-  StoreApp,
-} from './types';
+  checkSupabaseHealth,
+  fetchInstalledApps,
+  fetchSession,
+  fetchStoreApps,
+  launchAppById,
+  logoutAccount,
+} from './lib/nexoraSupabase';
+import { AuthState, InstalledApp, NexoraUser, StoreApp } from './types';
 
 type ActiveApp =
   | { kind: 'home' }
@@ -37,12 +39,6 @@ type ActiveApp =
   | { kind: 'messages' }
   | { kind: 'settings' }
   | { kind: 'custom'; id: string; name: string; htmlContent: string };
-
-interface HealthStatus {
-  ready: boolean;
-  supabaseUrl: string;
-  schemaSql?: string;
-}
 
 function getDeviceModeLabel(width: number): string {
   if (width < 640) return 'Smartphone-Ansicht';
@@ -64,17 +60,12 @@ export default function App() {
   const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
   const [activeApp, setActiveApp] = useState<ActiveApp>({ kind: 'home' });
   const [launchingId, setLaunchingId] = useState<string | null>(null);
-  const [incomingMessage, setIncomingMessage] = useState<ChatMessage | null>(null);
-  const [unreadMessages, setUnreadMessages] = useState(0);
 
   const [now, setNow] = useState(() => new Date());
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1200
   );
   const [copiedPhone, setCopiedPhone] = useState(false);
-
-  const activeAppKindRef = useRef<ActiveApp['kind']>('home');
-  activeAppKindRef.current = activeApp.kind;
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -98,18 +89,18 @@ export default function App() {
   }, []);
 
   const refreshStore = useCallback(async () => {
-    const res = await apiFetch<{ apps: StoreApp[] }>('/api/store/apps');
-    setStoreApps(res.apps || []);
+    const apps = await fetchStoreApps();
+    setStoreApps(apps);
   }, []);
 
   const refreshInstalled = useCallback(async () => {
-    const res = await apiFetch<{ apps: InstalledApp[] }>('/api/apps/installed');
-    setInstalledApps(res.apps || []);
+    const apps = await fetchInstalledApps();
+    setInstalledApps(apps);
   }, []);
 
   const bootSession = useCallback(async () => {
     try {
-      const health = await apiFetch<HealthStatus>('/api/health');
+      const health = await checkSupabaseHealth();
       if (!health.ready) {
         setSupabaseSetup({
           supabaseUrl: health.supabaseUrl,
@@ -119,7 +110,7 @@ export default function App() {
       }
       setSupabaseSetup(null);
 
-      const auth = await apiFetch<AuthState>('/api/auth/me');
+      const auth = await fetchSession();
       setUser(auth.user);
       setIsAdmin(Boolean(auth.isAdmin));
 
@@ -140,70 +131,21 @@ export default function App() {
     void bootSession();
   }, [bootSession]);
 
-  // Live WebSocket updates for authenticated sessions
+  // Periodic background sync for store updates when signed in
   const userId = user?.id;
   useEffect(() => {
     if (!userId) return;
-
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    let ws: WebSocket | null = null;
-    let reconnectTimer: number | null = null;
-    let disposed = false;
-
-    const connect = () => {
-      if (disposed) return;
-      ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(String(event.data || '{}'));
-          if (msg.type === 'store:updated') {
-            void refreshStore();
-            void refreshInstalled();
-            setActiveApp((prev) =>
-              prev.kind === 'custom' && msg.deletedAppId === prev.id
-                ? { kind: 'home' }
-                : prev
-            );
-          } else if (msg.type === 'message:new' && msg.message) {
-            setIncomingMessage(msg.message as ChatMessage);
-            if (
-              msg.message.receiverId === userId &&
-              activeAppKindRef.current !== 'messages'
-            ) {
-              setUnreadMessages((n) => n + 1);
-            }
-          } else if (msg.type === 'account:reset' && msg.user) {
-            setUser(msg.user as NexoraUser);
-            setInstalledApps([]);
-            setActiveApp({ kind: 'home' });
-            void refreshStore();
-          }
-        } catch {
-          // ignore malformed event
-        }
-      };
-
-      ws.onclose = () => {
-        if (!disposed) {
-          reconnectTimer = window.setTimeout(connect, 3500);
-        }
-      };
-    };
-
-    connect();
-
-    return () => {
-      disposed = true;
-      if (reconnectTimer) window.clearTimeout(reconnectTimer);
-      ws?.close();
-    };
+    const timer = window.setInterval(() => {
+      void refreshStore();
+      void refreshInstalled();
+    }, 10_000);
+    return () => window.clearInterval(timer);
   }, [userId, refreshStore, refreshInstalled]);
 
   async function handleAuthenticated(auth: AuthState) {
     setUser(auth.user);
     setIsAdmin(Boolean(auth.isAdmin));
     setActiveApp({ kind: 'home' });
-    setUnreadMessages(0);
     if (auth.user) {
       await Promise.all([refreshStore(), refreshInstalled()]);
     }
@@ -211,14 +153,13 @@ export default function App() {
 
   async function handleLogout() {
     try {
-      await apiFetch('/api/auth/logout', { method: 'POST' });
+      await logoutAccount();
     } finally {
       setUser(null);
       setIsAdmin(false);
       setStoreApps([]);
       setInstalledApps([]);
       setActiveApp({ kind: 'home' });
-      setUnreadMessages(0);
     }
   }
 
@@ -226,9 +167,7 @@ export default function App() {
     if (launchingId) return;
     setLaunchingId(appId);
     try {
-      const app = await apiFetch<{ id: string; name: string; htmlContent: string }>(
-        `/api/apps/${encodeURIComponent(appId)}/launch`
-      );
+      const app = await launchAppById(appId);
       setActiveApp({
         kind: 'custom',
         id: app.id,
@@ -240,11 +179,6 @@ export default function App() {
     } finally {
       setLaunchingId(null);
     }
-  }
-
-  function openMessages() {
-    setUnreadMessages(0);
-    setActiveApp({ kind: 'messages' });
   }
 
   function copyOwnPhone() {
@@ -389,7 +323,7 @@ export default function App() {
                     </div>
                     <button
                       type="button"
-                      onClick={openMessages}
+                      onClick={() => setActiveApp({ kind: 'messages' })}
                       className="mt-3 text-left text-xs text-sky-200 hover:text-white font-medium transition-colors cursor-pointer"
                     >
                       Nachrichten öffnen & Sprachnachricht senden →
@@ -413,16 +347,11 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={openMessages}
+                    onClick={() => setActiveApp({ kind: 'messages' })}
                     className="group relative flex flex-col items-center gap-2 focus:outline-none cursor-pointer"
                   >
                     <div className="relative w-15 h-15 sm:w-16 sm:h-16 rounded-[22%] shadow-lg group-hover:scale-105 group-active:scale-95 transition-transform duration-150">
                       <MessagesIcon className="w-full h-full rounded-[22%]" />
-                      {unreadMessages > 0 && (
-                        <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1.5 rounded-full bg-rose-500 text-white text-[11px] font-bold font-mono-num flex items-center justify-center shadow">
-                          {unreadMessages}
-                        </span>
-                      )}
                     </div>
                     <span className="text-xs font-medium text-white drop-shadow-sm truncate max-w-full">
                       Nachrichten
@@ -476,16 +405,11 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={openMessages}
+                    onClick={() => setActiveApp({ kind: 'messages' })}
                     title="Nachrichten"
                     className="relative w-13 h-13 sm:w-14 sm:h-14 rounded-[22%] hover:scale-110 active:scale-95 transition-transform duration-150 shadow-md cursor-pointer"
                   >
                     <MessagesIcon className="w-full h-full rounded-[22%]" />
-                    {unreadMessages > 0 && (
-                      <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1.5 rounded-full bg-rose-500 text-white text-[11px] font-bold font-mono-num flex items-center justify-center shadow">
-                        {unreadMessages}
-                      </span>
-                    )}
                   </button>
                   <button
                     type="button"
@@ -516,9 +440,7 @@ export default function App() {
                 />
               )}
 
-              {activeApp.kind === 'messages' && (
-                <MessagesApp user={user} incomingMessage={incomingMessage} />
-              )}
+              {activeApp.kind === 'messages' && <MessagesApp user={user} />}
 
               {activeApp.kind === 'settings' && (
                 <SettingsApp

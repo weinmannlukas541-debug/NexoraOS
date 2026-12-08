@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { CheckCircle2, Download, ExternalLink, Search, Trash2, X } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { installAppById, uninstallAppById } from '../lib/nexoraSupabase';
 import { APP_STORE_BANNER, StoreApp } from '../types';
 import { SafeAppIcon } from './SystemIcons';
 
@@ -78,9 +78,7 @@ export function AppStoreApp({
         window.clearInterval(intervalId);
         delete timersRef.current[app.id];
         try {
-          await apiFetch(`/api/apps/${encodeURIComponent(app.id)}/install`, {
-            method: 'POST',
-          });
+          await installAppById(app.id);
           await Promise.all([onRefreshStore(), onRefreshInstalled()]);
         } catch (err) {
           setError(err instanceof Error ? err.message : 'Installation fehlgeschlagen.');
@@ -113,9 +111,7 @@ export function AppStoreApp({
   async function handleUninstall(appId: string) {
     setError('');
     try {
-      await apiFetch(`/api/apps/${encodeURIComponent(appId)}/uninstall`, {
-        method: 'DELETE',
-      });
+      await uninstallAppById(appId);
       await Promise.all([onRefreshStore(), onRefreshInstalled()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Deinstallation fehlgeschlagen.');

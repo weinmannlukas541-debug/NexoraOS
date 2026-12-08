@@ -17,11 +17,19 @@ import {
   Upload,
 } from 'lucide-react';
 import {
-  apiFetch,
   compressImageFile,
   formatPhoneNumber,
   readFileAsText,
 } from '../lib/api';
+import {
+  createStoreApp,
+  deleteStoreAppById,
+  loginAsAdmin,
+  logoutAdmin,
+  resetDeviceAccount,
+  uninstallAppById,
+  updateDevicePreferences,
+} from '../lib/nexoraSupabase';
 import {
   BUILTIN_WALLPAPERS,
   InstalledApp,
@@ -85,11 +93,8 @@ export function SettingsApp({
   async function updatePrefs(patch: { wallpaper?: string; themeMode?: 'light' | 'dark' }) {
     setPrefError('');
     try {
-      const res = await apiFetch<{ user: NexoraUser }>('/api/account/preferences', {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      });
-      onUserUpdated(res.user);
+      const updatedUser = await updateDevicePreferences(patch);
+      onUserUpdated(updatedUser);
     } catch (err) {
       setPrefError(
         err instanceof Error ? err.message : 'Einstellung konnte nicht gespeichert werden.'
@@ -120,10 +125,7 @@ export function SettingsApp({
     setAdminError('');
     setAdminLoading(true);
     try {
-      await apiFetch<{ isAdmin: boolean }>('/api/admin/login', {
-        method: 'POST',
-        body: JSON.stringify({ passcode: adminPasscode }),
-      });
+      await loginAsAdmin(adminPasscode);
       setAdminPasscode('');
       onAdminChanged(true);
     } catch (err) {
@@ -135,7 +137,7 @@ export function SettingsApp({
 
   async function handleAdminLogout() {
     try {
-      await apiFetch('/api/admin/logout', { method: 'POST' });
+      await logoutAdmin();
     } finally {
       onAdminChanged(false);
       setShowNewAppForm(false);
@@ -197,15 +199,12 @@ export function SettingsApp({
 
     setUploading(true);
     try {
-      await apiFetch('/api/admin/apps', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: appName,
-          description: appDesc,
-          iconData,
-          htmlContent,
-          fileName: htmlFileName,
-        }),
+      await createStoreApp({
+        name: appName,
+        description: appDesc,
+        iconData,
+        htmlContent,
+        fileName: htmlFileName,
       });
       await onRefreshStore();
       setAppName('');
@@ -225,9 +224,7 @@ export function SettingsApp({
   async function handleDeleteStoreApp(appId: string) {
     setUploadError('');
     try {
-      await apiFetch(`/api/admin/apps/${encodeURIComponent(appId)}`, {
-        method: 'DELETE',
-      });
+      await deleteStoreAppById(appId);
       await Promise.all([onRefreshStore(), onRefreshInstalled()]);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'App konnte nicht gelöscht werden.');
@@ -236,9 +233,7 @@ export function SettingsApp({
 
   async function handleUninstallUserApp(appId: string) {
     try {
-      await apiFetch(`/api/apps/${encodeURIComponent(appId)}/uninstall`, {
-        method: 'DELETE',
-      });
+      await uninstallAppById(appId);
       await Promise.all([onRefreshStore(), onRefreshInstalled()]);
     } catch (err) {
       setPrefError(err instanceof Error ? err.message : 'App konnte nicht entfernt werden.');
@@ -248,11 +243,9 @@ export function SettingsApp({
   async function handleResetDevice() {
     setResetting(true);
     try {
-      const res = await apiFetch<{ user: NexoraUser }>('/api/account/reset', {
-        method: 'POST',
-      });
+      const updatedUser = await resetDeviceAccount();
       await Promise.all([onRefreshStore(), onRefreshInstalled()]);
-      onResetComplete(res.user);
+      onResetComplete(updatedUser);
     } finally {
       setResetting(false);
     }

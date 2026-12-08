@@ -14,12 +14,17 @@ import {
   Trash2,
   UserPlus,
 } from 'lucide-react';
-import { apiFetch, formatPhoneNumber } from '../lib/api';
+import { formatPhoneNumber } from '../lib/api';
+import {
+  fetchThread,
+  fetchThreads,
+  lookupPhone,
+  sendChatMessage,
+} from '../lib/nexoraSupabase';
 import { ChatMessage, ChatPartner, NexoraUser } from '../types';
 
 interface MessagesAppProps {
   user: NexoraUser;
-  incomingMessage: ChatMessage | null;
 }
 
 interface PartnerSummary {
@@ -131,7 +136,7 @@ function VoiceBubble({
   );
 }
 
-export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
+export function MessagesApp({ user }: MessagesAppProps) {
   const [threads, setThreads] = useState<ChatPartner[]>([]);
   const [activePartner, setActivePartner] = useState<PartnerSummary | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -155,8 +160,8 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
 
   const loadThreads = useCallback(async () => {
     try {
-      const res = await apiFetch<{ threads: ChatPartner[] }>('/api/messages/threads');
-      setThreads(res.threads || []);
+      const list = await fetchThreads();
+      setThreads(list);
     } catch (err) {
       console.error(err);
     }
@@ -164,9 +169,7 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
 
   const loadThread = useCallback(async (partnerId: string) => {
     try {
-      const res = await apiFetch<{ partner: PartnerSummary; messages: ChatMessage[] }>(
-        `/api/messages/thread/${encodeURIComponent(partnerId)}`
-      );
+      const res = await fetchThread(partnerId);
       setActivePartner(res.partner);
       setMessages(res.messages || []);
     } catch (err) {
@@ -176,6 +179,10 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
 
   useEffect(() => {
     void loadThreads();
+    const timer = window.setInterval(() => {
+      void loadThreads();
+    }, 3000);
+    return () => window.clearInterval(timer);
   }, [loadThreads]);
 
   const activePartnerId = activePartner?.id;
@@ -185,22 +192,11 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
       return;
     }
     void loadThread(activePartnerId);
+    const timer = window.setInterval(() => {
+      void loadThread(activePartnerId);
+    }, 2500);
+    return () => window.clearInterval(timer);
   }, [activePartnerId, loadThread]);
-
-  // Handle real-time WebSocket message push
-  useEffect(() => {
-    if (!incomingMessage) return;
-    void loadThreads();
-    if (
-      activePartnerId &&
-      ((incomingMessage.senderId === activePartnerId && incomingMessage.receiverId === user.id) ||
-        (incomingMessage.senderId === user.id && incomingMessage.receiverId === activePartnerId))
-    ) {
-      setMessages((prev) =>
-        prev.some((m) => m.id === incomingMessage.id) ? prev : [...prev, incomingMessage]
-      );
-    }
-  }, [incomingMessage, activePartnerId, user.id, loadThreads]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -215,12 +211,10 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
       return;
     }
     try {
-      const res = await apiFetch<{ partner: PartnerSummary }>(
-        `/api/messages/lookup/${encodeURIComponent(clean)}`
-      );
+      const partner = await lookupPhone(clean);
       setShowNewChat(false);
       setLookupInput('');
-      setActivePartner(res.partner);
+      setActivePartner(partner);
     } catch (err) {
       setLookupError(err instanceof Error ? err.message : 'Nummer nicht gefunden.');
     }
@@ -233,17 +227,14 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
     setSending(true);
     setError('');
     try {
-      const res = await apiFetch<{ message: ChatMessage }>('/api/messages', {
-        method: 'POST',
-        body: JSON.stringify({
-          receiverPhone: activePartner.phoneNumber,
-          type: 'text',
-          textContent: text,
-        }),
+      const message = await sendChatMessage({
+        receiverPhone: activePartner.phoneNumber,
+        type: 'text',
+        textContent: text,
       });
       setTextInput('');
       setMessages((prev) =>
-        prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
+        prev.some((m) => m.id === message.id) ? prev : [...prev, message]
       );
       void loadThreads();
     } catch (err) {
@@ -300,17 +291,14 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
         reader.onload = async () => {
           const audioData = String(reader.result || '');
           try {
-            const res = await apiFetch<{ message: ChatMessage }>('/api/messages', {
-              method: 'POST',
-              body: JSON.stringify({
-                receiverPhone: activePartner.phoneNumber,
-                type: 'voice',
-                audioData,
-                durationSec,
-              }),
+            const message = await sendChatMessage({
+              receiverPhone: activePartner.phoneNumber,
+              type: 'voice',
+              audioData,
+              durationSec,
             });
             setMessages((prev) =>
-              prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
+              prev.some((m) => m.id === message.id) ? prev : [...prev, message]
             );
             void loadThreads();
           } catch (err) {
