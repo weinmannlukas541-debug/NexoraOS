@@ -1,0 +1,6 @@
+{
+  "name": "NexoraOS",
+  "description": "NexoraOS 1.0v — Adaptives Smartphone- und Tablet-Betriebssystem mit App Store, Nachrichten, Sprachnachrichten und System-Einstellungen.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
