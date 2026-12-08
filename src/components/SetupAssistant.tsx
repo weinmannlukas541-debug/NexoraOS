@@ -1,7 +1,18 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { ArrowRight, Check, Copy, ImagePlus, Moon, Phone, Sun, Sparkles } from 'lucide-react';
-import { apiFetch, compressImageFile, formatPhoneNumber } from '../lib/api';
+import {
+  ArrowRight,
+  Check,
+  Copy,
+  ImagePlus,
+  Moon,
+  Phone,
+  Sparkles,
+  Sun,
+  User,
+} from 'lucide-react';
+import { compressImageFile, formatPhoneNumber } from '../lib/api';
+import { completeUserSetup } from '../lib/nexoraDb';
 import { BUILTIN_WALLPAPERS, NexoraUser } from '../types';
 
 interface SetupAssistantProps {
@@ -11,6 +22,7 @@ interface SetupAssistantProps {
 
 export function SetupAssistant({ user, onComplete }: SetupAssistantProps) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [username, setUsername] = useState(user.username || 'Nexora');
   const [wallpaper, setWallpaper] = useState(user.wallpaper || BUILTIN_WALLPAPERS[0].src);
   const [themeMode, setThemeMode] = useState<'light' | 'dark'>(user.themeMode || 'light');
   const [copied, setCopied] = useState(false);
@@ -22,7 +34,11 @@ export function SetupAssistant({ user, onComplete }: SetupAssistantProps) {
     if (!file) return;
     setError('');
     try {
-      const dataUrl = await compressImageFile(file, 1440, 0.86);
+      const dataUrl = await compressImageFile(file, 1080, 0.78);
+      if (dataUrl.length > 820_000) {
+        setError('Das Bild ist zu groß. Bitte ein kleineres Bild auswählen.');
+        return;
+      }
       setWallpaper(dataUrl);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Bild konnte nicht geladen werden.');
@@ -39,13 +55,16 @@ export function SetupAssistant({ user, onComplete }: SetupAssistantProps) {
     setSaving(true);
     setError('');
     try {
-      const res = await apiFetch<{ user: NexoraUser }>('/api/account/setup', {
-        method: 'POST',
-        body: JSON.stringify({ wallpaper, themeMode }),
+      const updated = await completeUserSetup(user, {
+        username,
+        wallpaper,
+        themeMode,
       });
-      onComplete(res.user);
+      onComplete(updated);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Einrichtung konnte nicht abgeschlossen werden.');
+      setError(
+        err instanceof Error ? err.message : 'Einrichtung konnte nicht abgeschlossen werden.'
+      );
     } finally {
       setSaving(false);
     }
@@ -62,7 +81,6 @@ export function SetupAssistant({ user, onComplete }: SetupAssistantProps) {
       <div className="absolute inset-0 bg-slate-950/55 backdrop-blur-2xl" />
 
       <div className="relative z-10 w-full max-w-xl rounded-3xl bg-white/95 dark:bg-slate-900/95 text-slate-900 dark:text-slate-100 shadow-2xl border border-white/25 overflow-hidden">
-        {/* Progress bar */}
         <div className="px-6 pt-6 pb-2 flex items-center justify-between">
           <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
             NexoraOS 1.0v Einrichten · Schritt {step} von 3
@@ -88,15 +106,33 @@ export function SetupAssistant({ user, onComplete }: SetupAssistantProps) {
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: -16 }}
                 transition={{ duration: 0.22 }}
-                className="space-y-6"
+                className="space-y-5"
               >
                 <div>
                   <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight">
-                    Hallo, {user.username}
+                    Willkommen bei NexoraOS
                   </h1>
-                  <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Dein Gerät ist jetzt mit deinem Account verknüpft und hat automatisch eine persönliche NexoraOS Nummer erhalten.
+                  <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Lege deinen gewünschten Benutzernamen fest. Deine persönliche NexoraOS Nummer ist bereits reserviert.
                   </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                    Gewünschter Benutzername
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      minLength={2}
+                      maxLength={24}
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="z.B. Lukas"
+                      className="w-full h-12 pl-10 pr-4 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
                 </div>
 
                 <div className="rounded-2xl bg-slate-100 dark:bg-slate-800/80 p-5 border border-slate-200/80 dark:border-slate-700/60">
@@ -120,18 +156,28 @@ export function SetupAssistant({ user, onComplete }: SetupAssistantProps) {
                       onClick={handleCopyPhone}
                       className="h-10 px-3.5 rounded-xl bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-xs font-medium flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-600 transition-colors cursor-pointer"
                     >
-                      {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copied ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
                       <span>{copied ? 'Kopiert' : 'Kopieren'}</span>
                     </button>
                   </div>
-                  <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-                    Teile diese Nummer mit anderen NexoraOS Nutzern, um Text- und Sprachnachrichten zu senden.
-                  </p>
                 </div>
+
+                {error && <p className="text-xs text-rose-500">{error}</p>}
 
                 <button
                   type="button"
-                  onClick={() => setStep(2)}
+                  onClick={() => {
+                    if (username.trim().length < 2) {
+                      setError('Bitte mindestens 2 Zeichen für den Benutzernamen eingeben.');
+                      return;
+                    }
+                    setError('');
+                    setStep(2);
+                  }}
                   className="w-full h-12 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-semibold text-sm flex items-center justify-center gap-2 hover:opacity-90 transition-opacity cursor-pointer"
                 >
                   <span>Weiter zur Gestaltung</span>
@@ -158,7 +204,6 @@ export function SetupAssistant({ user, onComplete }: SetupAssistantProps) {
                   </p>
                 </div>
 
-                {/* Light / Dark selector */}
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
@@ -187,12 +232,13 @@ export function SetupAssistant({ user, onComplete }: SetupAssistantProps) {
                     <Moon className="w-5 h-5 text-sky-400" />
                     <div>
                       <div className="text-sm font-semibold">Dunkel</div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">Ruhig & kontrastreich</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        Ruhig & kontrastreich
+                      </div>
                     </div>
                   </button>
                 </div>
 
-                {/* Wallpapers grid */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {BUILTIN_WALLPAPERS.map((wp) => {
                     const selected = wallpaper === wp.src;
@@ -230,9 +276,7 @@ export function SetupAssistant({ user, onComplete }: SetupAssistantProps) {
                   />
                 </label>
 
-                {error && (
-                  <p className="text-xs text-rose-500">{error}</p>
-                )}
+                {error && <p className="text-xs text-rose-500">{error}</p>}
 
                 <div className="flex gap-3 pt-1">
                   <button
@@ -268,7 +312,7 @@ export function SetupAssistant({ user, onComplete }: SetupAssistantProps) {
                 </div>
                 <div>
                   <h2 className="text-2xl sm:text-3xl font-display font-bold tracking-tight">
-                    Alles ist bereit
+                    Alles ist bereit, {username}
                   </h2>
                   <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 max-w-sm mx-auto leading-relaxed">
                     Lade HTML-Apps im App Store, tausche Nachrichten & Sprachnotizen über deine Nummer {formatPhoneNumber(user.phoneNumber)} aus und passe alles jederzeit in den Einstellungen an.

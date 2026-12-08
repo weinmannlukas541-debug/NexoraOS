@@ -1,28 +1,22 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { CheckCircle2, Download, ExternalLink, Search, Trash2, X } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { installStoreApp, uninstallStoreApp } from '../lib/nexoraDb';
 import { APP_STORE_BANNER, StoreApp } from '../types';
 import { SafeAppIcon } from './SystemIcons';
 
 interface InstallJob {
-  progress: number; // 0..100
+  progress: number;
   phase: string;
 }
 
 interface AppStoreAppProps {
+  uid: string;
   storeApps: StoreApp[];
-  onRefreshStore: () => Promise<void>;
-  onRefreshInstalled: () => Promise<void>;
   onOpenApp: (appId: string) => void;
 }
 
-export function AppStoreApp({
-  storeApps,
-  onRefreshStore,
-  onRefreshInstalled,
-  onOpenApp,
-}: AppStoreAppProps) {
+export function AppStoreApp({ uid, storeApps, onOpenApp }: AppStoreAppProps) {
   const [query, setQuery] = useState('');
   const [installing, setInstalling] = useState<Record<string, InstallJob>>({});
   const [error, setError] = useState('');
@@ -49,7 +43,6 @@ export function AppStoreApp({
     if (installing[app.id] || app.isInstalled) return;
     setError('');
 
-    // Realistic 5.5s - 9.2s download + installation duration
     const durationMs = 5500 + Math.random() * 3700;
     const startTime = performance.now();
 
@@ -61,7 +54,6 @@ export function AppStoreApp({
     const intervalId = window.setInterval(async () => {
       const elapsed = performance.now() - startTime;
       const ratio = Math.min(1, elapsed / durationMs);
-      // Slight easing for realistic download feel
       const eased = ratio < 0.7 ? ratio * 0.88 : 0.616 + ((ratio - 0.7) / 0.3) * 0.384;
       const pct = Math.min(100, Math.max(1, Math.round(eased * 100)));
 
@@ -80,10 +72,7 @@ export function AppStoreApp({
         window.clearInterval(intervalId);
         delete timersRef.current[app.id];
         try {
-          await apiFetch(`/api/apps/${encodeURIComponent(app.id)}/install`, {
-            method: 'POST',
-          });
-          await Promise.all([onRefreshStore(), onRefreshInstalled()]);
+          await installStoreApp(uid, app);
         } catch (err) {
           setError(err instanceof Error ? err.message : 'Installation fehlgeschlagen.');
         } finally {
@@ -115,10 +104,7 @@ export function AppStoreApp({
   async function handleUninstall(appId: string) {
     setError('');
     try {
-      await apiFetch(`/api/apps/${encodeURIComponent(appId)}/uninstall`, {
-        method: 'DELETE',
-      });
-      await Promise.all([onRefreshStore(), onRefreshInstalled()]);
+      await uninstallStoreApp(uid, appId);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Deinstallation fehlgeschlagen.');
     }
@@ -127,7 +113,6 @@ export function AppStoreApp({
   return (
     <div className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-20">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-7">
-        {/* Header & Search */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <p className="text-xs font-medium text-sky-600 dark:text-sky-400">
@@ -150,7 +135,6 @@ export function AppStoreApp({
           </div>
         </div>
 
-        {/* Editorial Hero Card */}
         <div className="relative rounded-3xl overflow-hidden shadow-sm border border-slate-200/80 dark:border-slate-800 bg-slate-900 min-h-[190px] sm:min-h-[220px] flex items-end">
           <img
             src={APP_STORE_BANNER}
@@ -176,7 +160,6 @@ export function AppStoreApp({
           </div>
         )}
 
-        {/* Apps Grid */}
         {filteredApps.length === 0 ? (
           <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-10 text-center">
             <p className="text-base font-semibold">Keine passenden Apps gefunden</p>
@@ -218,7 +201,6 @@ export function AppStoreApp({
                     </div>
                   </div>
 
-                  {/* Action / Progress Area */}
                   <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800/80">
                     {job ? (
                       <div className="space-y-2">
@@ -259,7 +241,6 @@ export function AppStoreApp({
                           </button>
                         </div>
 
-                        {/* Linear animated progress bar */}
                         <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                           <div
                             className="h-full bg-gradient-to-r from-sky-500 to-blue-600 rounded-full transition-all duration-100"

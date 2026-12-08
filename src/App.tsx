@@ -1,5 +1,14 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  collection,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  where,
+} from 'firebase/firestore';
 import {
   BatteryFull,
   Check,
@@ -10,6 +19,13 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
+import { auth, db } from './firebase';
+import { handleFirestoreError, OperationType } from './lib/firestoreErrors';
+import {
+  checkIsFirestoreAdmin,
+  ensureUserProfile,
+  fetchStoreAppHtml,
+} from './lib/nexoraDb';
 import { AuthGate } from './components/AuthGate';
 import { SetupAssistant } from './components/SetupAssistant';
 import { AppStoreApp } from './components/AppStoreApp';
@@ -21,14 +37,8 @@ import {
   SafeAppIcon,
   SettingsIcon,
 } from './components/SystemIcons';
-import { apiFetch, formatPhoneNumber } from './lib/api';
-import {
-  AuthState,
-  ChatMessage,
-  InstalledApp,
-  NexoraUser,
-  StoreApp,
-} from './types';
+import { formatPhoneNumber } from './lib/api';
+import { InstalledApp, NexoraUser, StoreApp } from './types';
 
 type ActiveApp =
   | { kind: 'home' }
@@ -44,17 +54,17 @@ function getDeviceModeLabel(width: number): string {
 }
 
 export default function App() {
-  const [booting, setBooting] = useState(true);
+  const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<NexoraUser | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [isFirestoreAdmin, setIsFirestoreAdmin] = useState(false);
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
 
-  const [storeApps, setStoreApps] = useState<StoreApp[]>([]);
+  const [rawStoreApps, setRawStoreApps] = useState<
+    Array<Omit<StoreApp, 'isInstalled'>>
+  >([]);
   const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
   const [activeApp, setActiveApp] = useState<ActiveApp>({ kind: 'home' });
   const [launchingId, setLaunchingId] = useState<string | null>(null);
-
-  const [incomingMessage, setIncomingMessage] = useState<ChatMessage | null>(null);
-  const [unreadCount, setUnreadCount] = useState(0);
 
   const [now, setNow] = useState(() => new Date());
   const [viewportWidth, setViewportWidth] = useState(() =>
@@ -86,129 +96,138 @@ export default function App() {
     };
   }, []);
 
-  const refreshStore = useCallback(async () => {
-    try {
-      const res = await apiFetch<{ apps: StoreApp[] }>('/api/store/apps');
-      setStoreApps(res.apps);
-    } catch {
-      // ignore if unauthenticated
-    }
-  }, []);
-
-  const refreshInstalled = useCallback(async () => {
-    try {
-      const res = await apiFetch<{ apps: InstalledApp[] }>('/api/apps/installed');
-      setInstalledApps(res.apps);
-    } catch {
-      // ignore if unauthenticated
-    }
-  }, []);
-
-  // Boot check: automatic login if session cookie exists
+  // Auth Readiness Gate
   useEffect(() => {
-    let mounted = true;
-    async function boot() {
-      try {
-        const auth = await apiFetch<AuthState>('/api/auth/me');
-        if (!mounted) return;
-        setUser(auth.user);
-        setIsAdmin(auth.isAdmin);
-        if (auth.user) {
-          await Promise.all([refreshStore(), refreshInstalled()]);
-        }
-      } catch {
-        if (mounted) {
-          setUser(null);
-          setIsAdmin(false);
-        }
-      } finally {
-        if (mounted) setBooting(false);
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        setUser(null);
+        setIsFirestoreAdmin(false);
+        setIsAdminUnlocked(false);
+        setRawStoreApps([]);
+        setInstalledApps([]);
+        setActiveApp({ kind: 'home' });
+        setAuthReady(true);
+        return;
       }
-    }
-    boot();
-    return () => {
-      mounted = false;
-    };
-  }, [refreshStore, refreshInstalled]);
 
-  // WebSocket live connection for Messages + App Store updates
+      try {
+        const [profile, adminFlag] = await Promise.all([
+          ensureUserProfile(fbUser),
+          checkIsFirestoreAdmin(fbUser),
+        ]);
+        setUser(profile);
+        setIsFirestoreAdmin(adminFlag);
+      } catch (err) {
+        console.error(err);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+
+    return unsubscribe;
+  }, []);
+
+  // Live Firestore subscriptions gated on authReady && user.uid
+  const uid = user?.uid;
   useEffect(() => {
-    if (!user?.id) return;
+    if (!authReady || !uid) return;
 
-    let closedByEffect = false;
-    let ws: WebSocket | null = null;
-    let reconnectTimer: number | null = null;
+    const storeQuery = query(
+      collection(db, 'storeApps'),
+      where('name', '>=', ''),
+      orderBy('name', 'asc'),
+      limit(50)
+    );
+    const unsubStore = onSnapshot(
+      storeQuery,
+      (snap) => {
+        setRawStoreApps(
+          snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              name: data.name || '',
+              description: data.description || '',
+              iconData: data.iconData || '',
+              createdBy: data.createdBy || '',
+            };
+          })
+        );
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'storeApps');
+      }
+    );
 
-    function connect() {
-      if (closedByEffect) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-
-      ws.onmessage = (ev) => {
-        try {
-          const data = JSON.parse(ev.data);
-          if (data.type === 'store:updated') {
-            refreshStore();
-            refreshInstalled();
-          } else if (data.type === 'message:new' && data.message) {
-            setIncomingMessage(data.message as ChatMessage);
-            if (
-              activeAppKindRef.current !== 'messages' &&
-              data.message.senderId !== user?.id
-            ) {
-              setUnreadCount((c) => c + 1);
-            }
-          } else if (data.type === 'account:reset' && data.user) {
-            setUser(data.user as NexoraUser);
-            setActiveApp({ kind: 'home' });
-            setInstalledApps([]);
-            refreshStore();
-          }
-        } catch {
-          // ignore malformed event
-        }
-      };
-
-      ws.onclose = () => {
-        if (!closedByEffect) {
-          reconnectTimer = window.setTimeout(connect, 2500);
-        }
-      };
-    }
-
-    connect();
+    const installedQuery = query(
+      collection(db, 'users', uid, 'installedApps'),
+      orderBy('installedAt', 'asc'),
+      limit(50)
+    );
+    const unsubInstalled = onSnapshot(
+      installedQuery,
+      (snap) => {
+        setInstalledApps(
+          snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              appId: data.appId || d.id,
+              name: data.name || '',
+              description: data.description || '',
+              iconData: data.iconData || '',
+            };
+          })
+        );
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, `users/${uid}/installedApps`);
+      }
+    );
 
     return () => {
-      closedByEffect = true;
-      if (reconnectTimer) window.clearTimeout(reconnectTimer);
-      ws?.close();
+      unsubStore();
+      unsubInstalled();
     };
-  }, [user?.id, refreshStore, refreshInstalled]);
+  }, [authReady, uid]);
+
+  const installedIds = useMemo(
+    () => new Set(installedApps.map((a) => a.appId)),
+    [installedApps]
+  );
+
+  // Filter out apps deleted from storeApps on Home Screen too
+  const storeIds = useMemo(() => new Set(rawStoreApps.map((a) => a.id)), [rawStoreApps]);
+  const visibleInstalledApps = useMemo(
+    () => installedApps.filter((a) => storeIds.has(a.appId)),
+    [installedApps, storeIds]
+  );
+
+  const storeApps: StoreApp[] = useMemo(
+    () =>
+      rawStoreApps.map((a) => ({
+        ...a,
+        isInstalled: installedIds.has(a.id),
+      })),
+    [rawStoreApps, installedIds]
+  );
 
   async function handleOpenCustomApp(appId: string) {
     if (launchingId) return;
     setLaunchingId(appId);
     try {
-      const res = await apiFetch<{ id: string; name: string; htmlContent: string }>(
-        `/api/apps/${encodeURIComponent(appId)}/launch`
-      );
+      const app = await fetchStoreAppHtml(appId);
       setActiveApp({
         kind: 'custom',
-        id: res.id,
-        name: res.name,
-        htmlContent: res.htmlContent,
+        id: app.id,
+        name: app.name,
+        htmlContent: app.htmlContent,
       });
-    } catch {
-      // ignore if deleted
-      await refreshInstalled();
+    } catch (err) {
+      console.error(err);
     } finally {
       setLaunchingId(null);
     }
-  }
-
-  function handleOpenMessages() {
-    setUnreadCount(0);
-    setActiveApp({ kind: 'messages' });
   }
 
   function copyOwnPhone() {
@@ -218,7 +237,7 @@ export default function App() {
     setTimeout(() => setCopiedPhone(false), 1800);
   }
 
-  if (booting) {
+  if (!authReady) {
     return (
       <div className="min-h-screen w-full bg-slate-950 text-white flex flex-col items-center justify-center gap-4">
         <div className="w-12 h-12 rounded-2xl border-2 border-white/20 border-t-sky-400 animate-spin" />
@@ -230,16 +249,7 @@ export default function App() {
   }
 
   if (!user) {
-    return (
-      <AuthGate
-        onAuthenticated={async (auth) => {
-          setUser(auth.user);
-          setIsAdmin(auth.isAdmin);
-          setActiveApp({ kind: 'home' });
-          await Promise.all([refreshStore(), refreshInstalled()]);
-        }}
-      />
-    );
+    return <AuthGate />;
   }
 
   if (!user.isSetupComplete) {
@@ -267,7 +277,6 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen overflow-hidden relative select-none bg-slate-950 text-white flex flex-col">
-      {/* Wallpaper Backdrop */}
       <img
         src={user.wallpaper}
         alt="NexoraOS Hintergrund"
@@ -276,14 +285,12 @@ export default function App() {
       />
       <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/10 to-black/45 pointer-events-none" />
 
-      {/* Apple-inspired Status Bar + Dynamic Island */}
       <header className="relative z-40 h-11 px-4 sm:px-6 flex items-center justify-between text-xs font-medium text-white shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="font-mono-num font-semibold">{timeStr}</span>
           <span className="hidden sm:inline text-white/75">· NexoraOS 1.0v</span>
         </div>
 
-        {/* Dynamic Island */}
         <div className="h-7 px-3.5 rounded-full bg-black/85 backdrop-blur-md border border-white/10 flex items-center gap-2 shadow-sm">
           <span className="text-[11px] font-display font-semibold tracking-tight text-white/95">
             {activeApp.kind === 'home'
@@ -305,7 +312,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main OS Stage */}
       <div className="relative z-20 flex-1 overflow-hidden">
         <AnimatePresence mode="wait">
           {activeApp.kind === 'home' ? (
@@ -318,9 +324,7 @@ export default function App() {
               className="h-full w-full flex flex-col justify-between overflow-y-auto px-4 sm:px-8 lg:px-12 pt-4 pb-6"
             >
               <div className="max-w-6xl w-full mx-auto space-y-8">
-                {/* Adaptive Widget Row */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Clock & Date Glass Widget */}
                   <div className="rounded-3xl bg-white/15 backdrop-blur-2xl border border-white/25 p-5 sm:p-6 shadow-xl flex flex-col justify-between">
                     <div className="text-xs font-medium text-white/80 capitalize">
                       {dateStr}
@@ -329,11 +333,11 @@ export default function App() {
                       {timeStr}
                     </div>
                     <div className="mt-3 text-xs text-white/80">
-                      Angemeldet als <span className="font-semibold text-white">{user.username}</span>
+                      Angemeldet als{' '}
+                      <span className="font-semibold text-white">{user.username}</span>
                     </div>
                   </div>
 
-                  {/* Personal 6-Digit Number Widget */}
                   <div className="rounded-3xl bg-white/15 backdrop-blur-2xl border border-white/25 p-5 sm:p-6 shadow-xl flex flex-col justify-between">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-medium text-white/80 flex items-center gap-1.5">
@@ -358,7 +362,7 @@ export default function App() {
                     </div>
                     <button
                       type="button"
-                      onClick={handleOpenMessages}
+                      onClick={() => setActiveApp({ kind: 'messages' })}
                       className="mt-3 text-left text-xs text-sky-200 hover:text-white font-medium transition-colors cursor-pointer"
                     >
                       Nachrichten öffnen & Sprachnachricht senden →
@@ -366,9 +370,7 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* App Icons Grid */}
                 <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-4 gap-y-6">
-                  {/* System App: App Store */}
                   <button
                     type="button"
                     onClick={() => setActiveApp({ kind: 'store' })}
@@ -382,26 +384,19 @@ export default function App() {
                     </span>
                   </button>
 
-                  {/* System App: Nachrichten */}
                   <button
                     type="button"
-                    onClick={handleOpenMessages}
+                    onClick={() => setActiveApp({ kind: 'messages' })}
                     className="group relative flex flex-col items-center gap-2 focus:outline-none cursor-pointer"
                   >
                     <div className="relative w-15 h-15 sm:w-16 sm:h-16 rounded-[22%] shadow-lg group-hover:scale-105 group-active:scale-95 transition-transform duration-150">
                       <MessagesIcon className="w-full h-full rounded-[22%]" />
-                      {unreadCount > 0 && (
-                        <span className="absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-rose-500 text-white text-[11px] font-bold font-mono-num flex items-center justify-center shadow">
-                          {unreadCount}
-                        </span>
-                      )}
                     </div>
                     <span className="text-xs font-medium text-white drop-shadow-sm truncate max-w-full">
                       Nachrichten
                     </span>
                   </button>
 
-                  {/* System App: Einstellungen */}
                   <button
                     type="button"
                     onClick={() => setActiveApp({ kind: 'settings' })}
@@ -415,12 +410,11 @@ export default function App() {
                     </span>
                   </button>
 
-                  {/* User Installed HTML Apps */}
-                  {installedApps.map((app) => (
+                  {visibleInstalledApps.map((app) => (
                     <button
                       key={app.id}
                       type="button"
-                      onClick={() => handleOpenCustomApp(app.id)}
+                      onClick={() => handleOpenCustomApp(app.appId)}
                       className="group flex flex-col items-center gap-2 focus:outline-none cursor-pointer"
                     >
                       <div className="w-15 h-15 sm:w-16 sm:h-16 rounded-[22%] shadow-lg group-hover:scale-105 group-active:scale-95 transition-transform duration-150 overflow-hidden bg-white/10">
@@ -438,7 +432,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Frosted Glass Dock */}
               <div className="mt-8 flex justify-center shrink-0">
                 <div className="px-4 py-3 rounded-[28px] bg-white/20 backdrop-blur-2xl border border-white/25 shadow-2xl flex items-center gap-4 sm:gap-6">
                   <button
@@ -451,16 +444,11 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={handleOpenMessages}
+                    onClick={() => setActiveApp({ kind: 'messages' })}
                     title="Nachrichten"
                     className="relative w-13 h-13 sm:w-14 sm:h-14 rounded-[22%] hover:scale-110 active:scale-95 transition-transform duration-150 shadow-md cursor-pointer"
                   >
                     <MessagesIcon className="w-full h-full" />
-                    {unreadCount > 0 && (
-                      <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-rose-500 text-white text-[11px] font-bold font-mono-num flex items-center justify-center shadow">
-                        {unreadCount}
-                      </span>
-                    )}
                   </button>
                   <button
                     type="button"
@@ -484,39 +472,26 @@ export default function App() {
             >
               {activeApp.kind === 'store' && (
                 <AppStoreApp
+                  uid={user.uid}
                   storeApps={storeApps}
-                  onRefreshStore={refreshStore}
-                  onRefreshInstalled={refreshInstalled}
                   onOpenApp={handleOpenCustomApp}
                 />
               )}
 
-              {activeApp.kind === 'messages' && (
-                <MessagesApp user={user} incomingMessage={incomingMessage} />
-              )}
+              {activeApp.kind === 'messages' && <MessagesApp user={user} />}
 
               {activeApp.kind === 'settings' && (
                 <SettingsApp
                   user={user}
-                  isAdmin={isAdmin}
-                  installedApps={installedApps}
+                  isFirestoreAdmin={isFirestoreAdmin}
+                  isAdminUnlocked={isAdminUnlocked}
+                  installedApps={visibleInstalledApps}
                   storeApps={storeApps}
                   deviceModeLabel={deviceModeLabel}
                   onUserUpdated={setUser}
-                  onAdminChanged={setIsAdmin}
-                  onRefreshStore={refreshStore}
-                  onRefreshInstalled={refreshInstalled}
+                  onAdminUnlockedChanged={setIsAdminUnlocked}
                   onResetComplete={(resetUser) => {
                     setUser(resetUser);
-                    setActiveApp({ kind: 'home' });
-                    setInstalledApps([]);
-                    refreshStore();
-                  }}
-                  onLoggedOut={() => {
-                    setUser(null);
-                    setIsAdmin(false);
-                    setStoreApps([]);
-                    setInstalledApps([]);
                     setActiveApp({ kind: 'home' });
                   }}
                 />
@@ -554,7 +529,6 @@ export default function App() {
                 </div>
               )}
 
-              {/* Bottom Apple Home Indicator Bar */}
               <div className="fixed bottom-0 inset-x-0 z-50 h-14 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-center px-6">
                 <button
                   type="button"

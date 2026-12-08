@@ -1,34 +1,24 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowRight, Lock, User, Smartphone } from 'lucide-react';
-import { apiFetch } from '../lib/api';
-import { AuthState } from '../types';
+import { signInWithPopup } from 'firebase/auth';
+import { ArrowRight, ShieldCheck, Smartphone } from 'lucide-react';
+import { auth, googleProvider } from '../firebase';
 
-interface AuthGateProps {
-  onAuthenticated: (auth: AuthState) => void;
-}
-
-export function AuthGate({ onAuthenticated }: AuthGateProps) {
-  const [mode, setMode] = useState<'register' | 'login'>('register');
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
+export function AuthGate() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleGoogleSignIn() {
     setError('');
     setLoading(true);
     try {
-      const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
-      const res = await apiFetch<AuthState>(endpoint, {
-        method: 'POST',
-        body: JSON.stringify({ username, password }),
-      });
-      onAuthenticated(res);
+      await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Fehler bei der Anmeldung.');
-    } finally {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Anmeldung konnte nicht abgeschlossen werden.'
+      );
       setLoading(false);
     }
   }
@@ -56,114 +46,36 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
           <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-white">
             NexoraOS 1.0v
           </h1>
-          <p className="mt-1.5 text-sm text-slate-200/85">
-            {mode === 'register'
-              ? 'Account erstellen und direkt mit dem Einrichten starten.'
-              : 'Mit deinem NexoraOS Account anmelden.'}
+          <p className="mt-2 text-sm text-slate-200/85 leading-relaxed">
+            Verbunden mit dauerhaftem kostenlosen Cloud-Speicher. Melde dich einmalig an – beim nächsten Start öffnet dein Gerät direkt.
           </p>
         </div>
 
-        {/* Segmented control */}
-        <div className="grid grid-cols-2 p-1 rounded-xl bg-black/30 border border-white/10 mb-6">
-          <button
-            type="button"
-            onClick={() => {
-              setMode('register');
-              setError('');
-            }}
-            className={`py-2.5 text-sm font-medium rounded-lg transition-all whitespace-nowrap ${
-              mode === 'register'
-                ? 'bg-white text-slate-950 shadow-sm'
-                : 'text-slate-300 hover:text-white'
-            }`}
+        {error && (
+          <div
+            role="alert"
+            className="mb-4 rounded-xl bg-rose-500/20 border border-rose-400/30 px-3.5 py-2.5 text-xs text-rose-100"
           >
-            Account erstellen
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode('login');
-              setError('');
-            }}
-            className={`py-2.5 text-sm font-medium rounded-lg transition-all whitespace-nowrap ${
-              mode === 'login'
-                ? 'bg-white text-slate-950 shadow-sm'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Anmelden
-          </button>
+            {error}
+          </div>
+        )}
+
+        <button
+          type="button"
+          disabled={loading}
+          onClick={handleGoogleSignIn}
+          className="w-full h-12 rounded-xl bg-white hover:bg-slate-100 active:scale-[0.99] disabled:opacity-60 text-slate-950 font-semibold text-sm flex items-center justify-center gap-2.5 transition-all shadow-lg cursor-pointer"
+        >
+          <span>{loading ? 'Verbinde mit Cloud...' : 'Mit Google-Account anmelden'}</span>
+          <ArrowRight className="w-4 h-4" />
+        </button>
+
+        <div className="mt-5 flex items-start gap-2.5 text-xs text-slate-300/80 leading-relaxed">
+          <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+          <span>
+            Dein gewünschter NexoraOS Benutzername, deine 6-stellige Nummer, Apps und Chats werden sicher in Firebase Firestore gespeichert.
+          </span>
         </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-200 mb-1.5">
-              Gewünschter Benutzername
-            </label>
-            <div className="relative">
-              <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                required
-                minLength={2}
-                maxLength={24}
-                autoComplete="username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="z.B. Lukas"
-                className="w-full h-12 pl-10 pr-4 rounded-xl bg-black/30 border border-white/15 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-400 text-sm"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-200 mb-1.5">
-              Passwort
-            </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="password"
-                required
-                minLength={4}
-                maxLength={128}
-                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Mindestens 4 Zeichen"
-                className="w-full h-12 pl-10 pr-4 rounded-xl bg-black/30 border border-white/15 text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-400 text-sm"
-              />
-            </div>
-          </div>
-
-          {error && (
-            <div
-              role="alert"
-              className="rounded-xl bg-rose-500/20 border border-rose-400/30 px-3.5 py-2.5 text-xs text-rose-100"
-            >
-              {error}
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full h-12 rounded-xl bg-sky-500 hover:bg-sky-400 active:scale-[0.99] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-sky-500/25 cursor-pointer"
-          >
-            <span>
-              {loading
-                ? 'Bitte warten...'
-                : mode === 'register'
-                ? 'Account erstellen & Einrichten'
-                : 'Anmelden'}
-            </span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
-        </form>
-
-        <p className="mt-5 text-center text-xs text-slate-300/75 leading-relaxed">
-          Hinweis: Passwörter können aus Sicherheitsgründen nicht zurückgesetzt werden. Du bleibst automatisch angemeldet, bis du dich abmeldest.
-        </p>
       </motion.div>
     </div>
   );

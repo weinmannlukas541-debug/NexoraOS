@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  collection,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  where,
+} from 'firebase/firestore';
+import {
   ArrowLeft,
   ArrowUp,
   Check,
@@ -14,12 +22,19 @@ import {
   Trash2,
   UserPlus,
 } from 'lucide-react';
-import { apiFetch, formatPhoneNumber } from '../lib/api';
+import { db } from '../firebase';
+import { formatPhoneNumber } from '../lib/api';
+import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
+import {
+  getConversationId,
+  lookupUserByPhone,
+  purgeExpiredMessagesInConv,
+  sendChatMessage,
+} from '../lib/nexoraDb';
 import { ChatMessage, ChatPartner, NexoraUser } from '../types';
 
 interface MessagesAppProps {
   user: NexoraUser;
-  incomingMessage: ChatMessage | null;
 }
 
 function formatDuration(sec: number | null): string {
@@ -36,8 +51,8 @@ function formatTime(ts: number): string {
   });
 }
 
-function remainingHoursText(expiresAt: number): string {
-  const diffMs = Math.max(0, expiresAt - Date.now());
+function remainingHoursText(expiresAtMs: number): string {
+  const diffMs = Math.max(0, expiresAtMs - Date.now());
   const hrs = Math.ceil(diffMs / (60 * 60 * 1000));
   return hrs <= 1 ? 'Läuft in < 1 Std. ab' : `Läuft in ${hrs} Std. ab`;
 }
@@ -94,9 +109,7 @@ function VoiceBubble({
         type="button"
         onClick={togglePlay}
         className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-transform active:scale-95 ${
-          isMine
-            ? 'bg-white text-sky-600'
-            : 'bg-sky-500 text-white'
+          isMine ? 'bg-white text-sky-600' : 'bg-sky-500 text-white'
         }`}
       >
         {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
@@ -127,10 +140,10 @@ function VoiceBubble({
   );
 }
 
-export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
+export function MessagesApp({ user }: MessagesAppProps) {
   const [threads, setThreads] = useState<ChatPartner[]>([]);
   const [activePartner, setActivePartner] = useState<{
-    id: string;
+    uid: string;
     username: string;
     phoneNumber: string;
   } | null>(null);
@@ -153,64 +166,122 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
   const shouldSendOnStopRef = useRef<boolean>(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
-  async function loadThreads() {
-    try {
-      const res = await apiFetch<{ threads: ChatPartner[] }>('/api/messages/threads');
-      setThreads(res.threads);
-    } catch {
-      // ignore transient
-    }
-  }
-
-  async function openThread(partnerId: string) {
-    setError('');
-    try {
-      const res = await apiFetch<{
-        partner: { id: string; username: string; phoneNumber: string };
-        messages: ChatMessage[];
-      }>(`/api/messages/thread/${encodeURIComponent(partnerId)}`);
-      setActivePartner(res.partner);
-      setMessages(res.messages);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Chat konnte nicht geladen werden.');
-    }
-  }
-
+  // Live listener for user's conversations
   useEffect(() => {
-    loadThreads();
-  }, []);
+    const q = query(
+      collection(db, 'conversations'),
+      where('participants', 'array-contains', user.uid),
+      limit(30)
+    );
 
-  // Handle incoming real-time WebSocket message
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const nowMs = Date.now();
+        const items: ChatPartner[] = [];
+        for (const docSnap of snap.docs) {
+          const d = docSnap.data();
+          if (typeof d.expiresAtMs === 'number' && d.expiresAtMs <= nowMs) continue;
+          if (typeof d.lastMessageAtMs === 'number' && d.lastMessageAtMs <= user.clearedBeforeMs) {
+            continue;
+          }
+          const participants: string[] = Array.isArray(d.participants) ? d.participants : [];
+          const partnerUid = participants.find((p) => p !== user.uid);
+          if (!partnerUid) continue;
+          const profile = d.participantProfiles?.[partnerUid] || {};
+          items.push({
+            conversationId: docSnap.id,
+            uid: partnerUid,
+            username: profile.username || 'Nexora-Nutzer',
+            phoneNumber: profile.phoneNumber || '0000000',
+            lastMessageType: d.lastMessageType === 'voice' ? 'voice' : 'text',
+            lastMessagePreview: d.lastMessagePreview || '',
+            lastMessageAtMs: d.lastMessageAtMs || 0,
+            expiresAtMs: d.expiresAtMs || nowMs,
+          });
+        }
+        items.sort((a, b) => b.lastMessageAtMs - a.lastMessageAtMs);
+        setThreads(items);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'conversations');
+      }
+    );
+
+    return unsubscribe;
+  }, [user.uid, user.clearedBeforeMs]);
+
+  // Live listener for messages in the active conversation
+  const activePartnerUid = activePartner?.uid;
   useEffect(() => {
-    if (!incomingMessage) return;
-    loadThreads();
-    if (
-      activePartner &&
-      (incomingMessage.senderId === activePartner.id ||
-        incomingMessage.receiverId === activePartner.id)
-    ) {
-      setMessages((prev) => {
-        if (prev.some((m) => m.id === incomingMessage.id)) return prev;
-        return [...prev, incomingMessage];
-      });
+    if (!activePartnerUid) {
+      setMessages([]);
+      return;
     }
-  }, [incomingMessage, activePartner]);
+
+    const convId = getConversationId(user.uid, activePartnerUid);
+    const msgPath = `conversations/${convId}/messages`;
+    const q = query(
+      collection(db, 'conversations', convId, 'messages'),
+      orderBy('createdAtMs', 'asc'),
+      limit(100)
+    );
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const nowMs = Date.now();
+        const active: ChatMessage[] = [];
+        const expired: ChatMessage[] = [];
+
+        for (const d of snap.docs) {
+          const data = d.data();
+          const msg: ChatMessage = {
+            id: d.id,
+            senderId: data.senderId,
+            receiverId: data.receiverId,
+            senderUsername: data.senderUsername,
+            senderPhone: data.senderPhone,
+            type: data.type === 'voice' ? 'voice' : 'text',
+            textContent: data.textContent || '',
+            audioData: data.audioData || '',
+            durationSec: typeof data.durationSec === 'number' ? data.durationSec : 1,
+            createdAtMs: data.createdAtMs || 0,
+            expiresAtMs: data.expiresAtMs || 0,
+          };
+
+          if (msg.expiresAtMs <= nowMs) {
+            expired.push(msg);
+          } else if (msg.createdAtMs > user.clearedBeforeMs) {
+            active.push(msg);
+          }
+        }
+
+        setMessages(active);
+        if (expired.length > 0) {
+          void purgeExpiredMessagesInConv(convId, expired);
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, msgPath);
+      }
+    );
+
+    return unsubscribe;
+  }, [user.uid, user.clearedBeforeMs, activePartnerUid]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, activePartner?.id]);
+  }, [messages.length, activePartnerUid]);
 
   async function handleStartNewChat(e: React.FormEvent) {
     e.preventDefault();
     setLookupError('');
     try {
-      const res = await apiFetch<{
-        partner: { id: string; username: string; phoneNumber: string };
-      }>(`/api/messages/lookup/${encodeURIComponent(lookupInput.trim())}`);
+      const partner = await lookupUserByPhone(lookupInput, user.uid);
       setShowNewChat(false);
       setLookupInput('');
-      setActivePartner(res.partner);
-      await openThread(res.partner.id);
+      setActivePartner(partner);
     } catch (err) {
       setLookupError(err instanceof Error ? err.message : 'Nummer nicht gefunden.');
     }
@@ -219,22 +290,12 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
   async function handleSendText(e: React.FormEvent) {
     e.preventDefault();
     if (!activePartner || !textInput.trim() || sending) return;
+    const text = textInput.trim();
     setSending(true);
     setError('');
     try {
-      const res = await apiFetch<{ message: ChatMessage }>('/api/messages', {
-        method: 'POST',
-        body: JSON.stringify({
-          receiverPhone: activePartner.phoneNumber,
-          type: 'text',
-          textContent: textInput.trim(),
-        }),
-      });
+      await sendChatMessage(user, activePartner, { type: 'text', textContent: text });
       setTextInput('');
-      setMessages((prev) =>
-        prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
-      );
-      loadThreads();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Nachricht konnte nicht gesendet werden.');
     } finally {
@@ -247,15 +308,17 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
     setError('');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm')
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
         ? 'audio/webm'
         : MediaRecorder.isTypeSupported('audio/mp4')
         ? 'audio/mp4'
         : '';
 
       const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
+        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 24000 })
+        : new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
 
       chunksRef.current = [];
       shouldSendOnStopRef.current = false;
@@ -287,22 +350,16 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
         reader.onload = async () => {
           const audioData = String(reader.result || '');
           try {
-            const res = await apiFetch<{ message: ChatMessage }>('/api/messages', {
-              method: 'POST',
-              body: JSON.stringify({
-                receiverPhone: activePartner.phoneNumber,
-                type: 'voice',
-                audioData,
-                durationSec,
-              }),
+            await sendChatMessage(user, activePartner, {
+              type: 'voice',
+              audioData,
+              durationSec,
             });
-            setMessages((prev) =>
-              prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
-            );
-            loadThreads();
           } catch (err) {
             setError(
-              err instanceof Error ? err.message : 'Sprachnachricht konnte nicht gesendet werden.'
+              err instanceof Error
+                ? err.message
+                : 'Sprachnachricht konnte nicht gesendet werden.'
             );
           }
         };
@@ -340,7 +397,6 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
 
   return (
     <div className="h-full w-full bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col md:grid md:grid-cols-[330px_1fr] overflow-hidden pb-14 md:pb-14">
-      {/* Sidebar / Thread List */}
       <aside
         className={`flex flex-col border-r border-slate-200 dark:border-slate-800 h-full overflow-hidden ${
           activePartner ? 'hidden md:flex' : 'flex'
@@ -362,7 +418,6 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
             </button>
           </div>
 
-          {/* Own number bar */}
           <div className="rounded-2xl bg-slate-100 dark:bg-slate-900 px-3.5 py-2.5 flex items-center justify-between gap-2">
             <div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -377,12 +432,15 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
               onClick={copyOwnNumber}
               className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center gap-1 cursor-pointer"
             >
-              {copiedOwn ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedOwn ? (
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
               <span>{copiedOwn ? 'Kopiert' : 'Kopieren'}</span>
             </button>
           </div>
 
-          {/* 24h auto delete notice */}
           <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
             <Clock className="w-3.5 h-3.5 shrink-0" />
             <span>Chats werden nach 1 Tag wegen Speicher gelöscht.</span>
@@ -424,12 +482,18 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
             </div>
           ) : (
             threads.map((t) => {
-              const active = activePartner?.id === t.id;
+              const active = activePartner?.uid === t.uid;
               return (
                 <button
-                  key={t.id}
+                  key={t.conversationId}
                   type="button"
-                  onClick={() => openThread(t.id)}
+                  onClick={() =>
+                    setActivePartner({
+                      uid: t.uid,
+                      username: t.username,
+                      phoneNumber: t.phoneNumber,
+                    })
+                  }
                   className={`w-full text-left px-4 py-3.5 flex items-center gap-3 transition-colors cursor-pointer ${
                     active
                       ? 'bg-sky-50 dark:bg-sky-950/40'
@@ -443,7 +507,7 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-sm truncate">{t.username}</span>
                       <span className="text-[11px] text-slate-400 font-mono-num shrink-0">
-                        {formatTime(t.lastMessageAt)}
+                        {formatTime(t.lastMessageAtMs)}
                       </span>
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
@@ -457,7 +521,6 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
         </div>
       </aside>
 
-      {/* Active Chat View */}
       <main
         className={`flex flex-col h-full overflow-hidden bg-slate-50 dark:bg-slate-950 ${
           activePartner ? 'flex' : 'hidden md:flex'
@@ -472,7 +535,6 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
           </div>
         ) : (
           <>
-            {/* Chat Header */}
             <header className="px-4 py-3 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-b border-slate-200 dark:border-slate-800 flex items-center gap-3">
               <button
                 type="button"
@@ -492,7 +554,6 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
               </div>
             </header>
 
-            {/* Message Feed */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3">
               {messages.length === 0 ? (
                 <div className="text-center py-12 text-xs text-slate-500 dark:text-slate-400">
@@ -500,7 +561,7 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
                 </div>
               ) : (
                 messages.map((m) => {
-                  const isMine = m.senderId === user.id;
+                  const isMine = m.senderId === user.uid;
                   return (
                     <div
                       key={m.id}
@@ -526,7 +587,7 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
                         )}
                       </div>
                       <span className="mt-1 px-1 text-[10px] text-slate-400 font-mono-num">
-                        {formatTime(m.createdAt)} · {remainingHoursText(m.expiresAt)}
+                        {formatTime(m.createdAtMs)} · {remainingHoursText(m.expiresAtMs)}
                       </span>
                     </div>
                   );
@@ -541,7 +602,6 @@ export function MessagesApp({ user, incomingMessage }: MessagesAppProps) {
               </div>
             )}
 
-            {/* Composer */}
             <div className="p-3 sm:p-4 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800">
               {recording ? (
                 <div className="flex items-center justify-between gap-3 h-11 px-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60">

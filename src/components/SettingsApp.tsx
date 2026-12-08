@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
+import { signOut } from 'firebase/auth';
 import {
   Check,
+  Cloud,
   Copy,
   FileCode2,
   ImagePlus,
@@ -11,16 +13,26 @@ import {
   RotateCcw,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { auth } from '../firebase';
 import {
   apiFetch,
   compressImageFile,
   formatPhoneNumber,
   readFileAsText,
 } from '../lib/api';
+import {
+  deleteStoreApp,
+  publishStoreApp,
+  resetUserDevice,
+  seedStarterAppsForAdmin,
+  uninstallStoreApp,
+  updateUserPreferences,
+} from '../lib/nexoraDb';
 import {
   BUILTIN_WALLPAPERS,
   InstalledApp,
@@ -31,37 +43,32 @@ import { SafeAppIcon } from './SystemIcons';
 
 interface SettingsAppProps {
   user: NexoraUser;
-  isAdmin: boolean;
+  isFirestoreAdmin: boolean;
+  isAdminUnlocked: boolean;
   installedApps: InstalledApp[];
   storeApps: StoreApp[];
   deviceModeLabel: string;
   onUserUpdated: (user: NexoraUser) => void;
-  onAdminChanged: (isAdmin: boolean) => void;
-  onRefreshStore: () => Promise<void>;
-  onRefreshInstalled: () => Promise<void>;
+  onAdminUnlockedChanged: (unlocked: boolean) => void;
   onResetComplete: (user: NexoraUser) => void;
-  onLoggedOut: () => void;
 }
 
 export function SettingsApp({
   user,
-  isAdmin,
+  isFirestoreAdmin,
+  isAdminUnlocked,
   installedApps,
   storeApps,
   deviceModeLabel,
   onUserUpdated,
-  onAdminChanged,
-  onRefreshStore,
-  onRefreshInstalled,
+  onAdminUnlockedChanged,
   onResetComplete,
-  onLoggedOut,
 }: SettingsAppProps) {
   const [copied, setCopied] = useState(false);
   const [adminPasscode, setAdminPasscode] = useState('');
   const [adminError, setAdminError] = useState('');
   const [adminLoading, setAdminLoading] = useState(false);
 
-  // New HTML App upload state (Admin)
   const [showNewAppForm, setShowNewAppForm] = useState(false);
   const [appName, setAppName] = useState('');
   const [appDesc, setAppDesc] = useState('');
@@ -72,10 +79,8 @@ export function SettingsApp({
   const [uploadSuccess, setUploadSuccess] = useState('');
   const [uploading, setUploading] = useState(false);
 
-  // Reset confirmation
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
-
   const [prefError, setPrefError] = useState('');
 
   function copyPhone() {
@@ -87,13 +92,12 @@ export function SettingsApp({
   async function updatePrefs(patch: { wallpaper?: string; themeMode?: 'light' | 'dark' }) {
     setPrefError('');
     try {
-      const res = await apiFetch<{ user: NexoraUser }>('/api/account/preferences', {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      });
-      onUserUpdated(res.user);
+      const updated = await updateUserPreferences(user, patch);
+      onUserUpdated(updated);
     } catch (err) {
-      setPrefError(err instanceof Error ? err.message : 'Einstellung konnte nicht gespeichert werden.');
+      setPrefError(
+        err instanceof Error ? err.message : 'Einstellung konnte nicht gespeichert werden.'
+      );
     }
   }
 
@@ -102,10 +106,16 @@ export function SettingsApp({
     if (!file) return;
     setPrefError('');
     try {
-      const dataUrl = await compressImageFile(file, 1440, 0.86);
+      const dataUrl = await compressImageFile(file, 1080, 0.78);
+      if (dataUrl.length > 820_000) {
+        setPrefError('Das Bild ist zu groß. Bitte ein kleineres Bild auswählen.');
+        return;
+      }
       await updatePrefs({ wallpaper: dataUrl });
     } catch (err) {
-      setPrefError(err instanceof Error ? err.message : 'Hintergrund konnte nicht geladen werden.');
+      setPrefError(
+        err instanceof Error ? err.message : 'Hintergrund konnte nicht geladen werden.'
+      );
     }
   }
 
@@ -114,12 +124,12 @@ export function SettingsApp({
     setAdminError('');
     setAdminLoading(true);
     try {
-      const res = await apiFetch<{ isAdmin: boolean }>('/api/admin/login', {
+      await apiFetch<{ ok: boolean }>('/api/admin/login', {
         method: 'POST',
         body: JSON.stringify({ passcode: adminPasscode }),
       });
       setAdminPasscode('');
-      onAdminChanged(res.isAdmin);
+      onAdminUnlockedChanged(true);
     } catch (err) {
       setAdminError(err instanceof Error ? err.message : 'Anmeldung fehlgeschlagen.');
     } finally {
@@ -127,9 +137,8 @@ export function SettingsApp({
     }
   }
 
-  async function handleAdminLogout() {
-    await apiFetch('/api/admin/logout', { method: 'POST' });
-    onAdminChanged(false);
+  function handleAdminLogout() {
+    onAdminUnlockedChanged(false);
     setShowNewAppForm(false);
   }
 
@@ -143,6 +152,10 @@ export function SettingsApp({
     }
     try {
       const text = await readFileAsText(file);
+      if (text.length > 500_000) {
+        setUploadError('HTML-Datei darf maximal 500 KB groß sein.');
+        return;
+      }
       setHtmlFileName(file.name);
       setHtmlContent(text);
     } catch (err) {
@@ -155,10 +168,16 @@ export function SettingsApp({
     if (!file) return;
     setUploadError('');
     try {
-      const dataUrl = await compressImageFile(file, 512, 0.9);
+      const dataUrl = await compressImageFile(file, 256, 0.85);
+      if (dataUrl.length > 420_000) {
+        setUploadError('App-Bild ist zu groß.');
+        return;
+      }
       setIconData(dataUrl);
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'App-Bild konnte nicht geladen werden.');
+      setUploadError(
+        err instanceof Error ? err.message : 'App-Bild konnte nicht geladen werden.'
+      );
     }
   }
 
@@ -178,15 +197,11 @@ export function SettingsApp({
 
     setUploading(true);
     try {
-      await apiFetch('/api/admin/apps', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: appName.trim(),
-          description: appDesc.trim(),
-          fileName: htmlFileName,
-          htmlContent,
-          iconData,
-        }),
+      await publishStoreApp(user.uid, {
+        name: appName,
+        description: appDesc,
+        iconData,
+        htmlContent,
       });
       setAppName('');
       setAppDesc('');
@@ -194,8 +209,7 @@ export function SettingsApp({
       setHtmlContent('');
       setIconData('');
       setShowNewAppForm(false);
-      setUploadSuccess('App wurde erfolgreich in den App Store hochgeladen.');
-      await onRefreshStore();
+      setUploadSuccess('App wurde erfolgreich in den Cloud App Store hochgeladen.');
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Upload fehlgeschlagen.');
     } finally {
@@ -203,46 +217,47 @@ export function SettingsApp({
     }
   }
 
+  async function handleSeedStarterApps() {
+    setUploadError('');
+    setUploadSuccess('');
+    try {
+      await seedStarterAppsForAdmin(user.uid);
+      setUploadSuccess('Beispiel-Apps (Taschenrechner & Notizblock) wurden hinzugefügt.');
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Aktion fehlgeschlagen.');
+    }
+  }
+
   async function handleDeleteStoreApp(appId: string) {
     setUploadError('');
     try {
-      await apiFetch(`/api/admin/apps/${encodeURIComponent(appId)}`, {
-        method: 'DELETE',
-      });
-      await Promise.all([onRefreshStore(), onRefreshInstalled()]);
+      await deleteStoreApp(appId);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'App konnte nicht gelöscht werden.');
     }
   }
 
   async function handleUninstallUserApp(appId: string) {
-    await apiFetch(`/api/apps/${encodeURIComponent(appId)}/uninstall`, {
-      method: 'DELETE',
-    });
-    await Promise.all([onRefreshStore(), onRefreshInstalled()]);
+    await uninstallStoreApp(user.uid, appId);
   }
 
   async function handleResetDevice() {
     setResetting(true);
     try {
-      const res = await apiFetch<{ user: NexoraUser }>('/api/account/reset', {
-        method: 'POST',
-      });
-      onResetComplete(res.user);
+      const updated = await resetUserDevice(user);
+      onResetComplete(updated);
     } finally {
       setResetting(false);
     }
   }
 
   async function handleSignOut() {
-    await apiFetch('/api/auth/logout', { method: 'POST' });
-    onLoggedOut();
+    await signOut(auth);
   }
 
   return (
     <div className="h-full w-full overflow-y-auto bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-24">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
-        {/* Large NexoraOS 1.0v Header + System Info */}
         <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 sm:p-8 shadow-sm">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-4">
@@ -286,7 +301,11 @@ export function SettingsApp({
                 onClick={copyPhone}
                 className="h-9 px-3 rounded-xl bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-xs font-medium flex items-center gap-1 cursor-pointer"
               >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
                 <span>{copied ? 'Kopiert' : 'Kopieren'}</span>
               </button>
             </div>
@@ -297,17 +316,19 @@ export function SettingsApp({
               </div>
             </div>
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4">
-              <div className="text-xs text-slate-500 dark:text-slate-400">Nachrichten-Speicher</div>
-              <div className="text-base font-semibold mt-0.5">24 Stunden Aufbewahrung</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">Cloud-Server</div>
+              <div className="text-base font-semibold mt-0.5 flex items-center gap-1.5">
+                <Cloud className="w-4 h-4 text-sky-500" />
+                <span>Firebase Cloud (Kostenlos)</span>
+              </div>
             </div>
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4">
-              <div className="text-xs text-slate-500 dark:text-slate-400">Anzeige-Layout</div>
-              <div className="text-base font-semibold mt-0.5">{deviceModeLabel}</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">Nachrichten-Speicher</div>
+              <div className="text-base font-semibold mt-0.5">24 Stunden Aufbewahrung</div>
             </div>
           </div>
         </section>
 
-        {/* Wallpaper & Theme */}
         <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 space-y-5 shadow-sm">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
@@ -384,7 +405,7 @@ export function SettingsApp({
           {prefError && <p className="text-xs text-rose-500">{prefError}</p>}
         </section>
 
-        {/* Admin Panel ("Als Admin anmelden") */}
+        {/* Admin Panel */}
         <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 space-y-5 shadow-sm">
           <div className="flex items-center justify-between gap-4">
             <div className="flex items-center gap-3">
@@ -394,14 +415,14 @@ export function SettingsApp({
               <div>
                 <h2 className="text-lg font-display font-bold">Als Admin anmelden</h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {isAdmin
-                    ? 'Admin-Zugriff aktiv · HTML-Apps im App Store hochladen & löschen'
+                  {isAdminUnlocked
+                    ? 'Admin-Zugriff aktiv · HTML-Apps im Cloud App Store hochladen & löschen'
                     : 'Melde dich als Admin an, um HTML-Apps im App Store zu veröffentlichen.'}
                 </p>
               </div>
             </div>
 
-            {isAdmin && (
+            {isAdminUnlocked && (
               <button
                 type="button"
                 onClick={handleAdminLogout}
@@ -412,7 +433,7 @@ export function SettingsApp({
             )}
           </div>
 
-          {!isAdmin ? (
+          {!isAdminUnlocked ? (
             <form onSubmit={handleAdminLogin} className="flex flex-col sm:flex-row gap-3">
               <input
                 type="password"
@@ -429,21 +450,39 @@ export function SettingsApp({
                 {adminLoading ? 'Prüfe...' : 'Als Admin anmelden'}
               </button>
             </form>
+          ) : !isFirestoreAdmin ? (
+            <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-4 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+              Admin-Passwort bestätigt, jedoch besitzt dein aktueller Google-Account keine Schreibrechte auf den App Store in den Sicherheitsregeln. Melde dich mit dem Projekt-Inhaber-Account an.
+            </div>
           ) : (
             <div className="space-y-5 pt-2">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowNewAppForm((v) => !v);
-                    setUploadError('');
-                    setUploadSuccess('');
-                  }}
-                  className="h-11 px-5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white font-semibold text-sm flex items-center gap-2 transition-colors cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Neue App</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNewAppForm((v) => !v);
+                      setUploadError('');
+                      setUploadSuccess('');
+                    }}
+                    className="h-11 px-5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white font-semibold text-sm flex items-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Neue App</span>
+                  </button>
+
+                  {storeApps.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={handleSeedStarterApps}
+                      className="h-11 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4 text-sky-500" />
+                      <span>Starter-Apps laden</span>
+                    </button>
+                  )}
+                </div>
+
                 <span className="text-xs text-slate-500 dark:text-slate-400">
                   Nur HTML-Dateien (.html / .htm)
                 </span>
@@ -554,7 +593,6 @@ export function SettingsApp({
                 </form>
               )}
 
-              {/* Store App Management (Delete) */}
               <div className="space-y-2.5">
                 <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                   Apps im App Store ({storeApps.length})
@@ -600,7 +638,6 @@ export function SettingsApp({
           {adminError && <p className="text-xs text-rose-500">{adminError}</p>}
         </section>
 
-        {/* Installed Apps on this device */}
         {installedApps.length > 0 && (
           <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 space-y-3 shadow-sm">
             <h2 className="text-lg font-display font-bold">Installierte Apps</h2>
@@ -628,7 +665,6 @@ export function SettingsApp({
           </section>
         )}
 
-        {/* Reset & Sign Out */}
         <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 space-y-4 shadow-sm">
           <h2 className="text-lg font-display font-bold">Account & Zurücksetzen</h2>
 

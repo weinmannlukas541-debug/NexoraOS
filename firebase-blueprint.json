@@ -1,0 +1,322 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private NexoraOS device account profile owned by the authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "phoneNumber": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^0[0-9]{6}$"
+        },
+        "wallpaper": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 850000
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "isSetupComplete": {
+          "type": "boolean"
+        },
+        "clearedBeforeMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "phoneNumber",
+        "wallpaper",
+        "themeMode",
+        "isSetupComplete",
+        "clearedBeforeMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PhoneDirectoryEntry": {
+      "title": "PhoneDirectoryEntry",
+      "description": "Public lookup record mapping a 6-digit 0-prefixed NexoraOS number to a user UID and display username.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "phoneNumber": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^0[0-9]{6}$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "phoneNumber", "username", "createdAt", "updatedAt"]
+    },
+    "StoreApp": {
+      "title": "StoreApp",
+      "description": "HTML application published by an admin to the shared NexoraOS App Store.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "iconData": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 450000
+        },
+        "htmlContent": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 500000
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "description", "iconData", "htmlContent", "createdBy", "createdAt"]
+    },
+    "InstalledApp": {
+      "title": "InstalledApp",
+      "description": "Reference to an App Store application installed by a specific user.",
+      "type": "object",
+      "properties": {
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "iconData": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 450000
+        },
+        "installedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["appId", "name", "description", "iconData", "installedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Two-participant chat thread metadata between two NexoraOS users.",
+      "type": "object",
+      "properties": {
+        "participants": {
+          "type": "array"
+        },
+        "participantProfiles": {
+          "type": "object"
+        },
+        "lastMessageType": {
+          "type": "string",
+          "enum": ["text", "voice"]
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "lastMessageAtMs": {
+          "type": "number"
+        },
+        "expiresAtMs": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "participants",
+        "participantProfiles",
+        "lastMessageType",
+        "lastMessagePreview",
+        "lastMessageAtMs",
+        "expiresAtMs",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual text or voice message with a 24-hour expiration timestamp.",
+      "type": "object",
+      "properties": {
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "receiverId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "senderPhone": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^0[0-9]{6}$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["text", "voice"]
+        },
+        "textContent": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "audioData": {
+          "type": "string",
+          "maxLength": 750000
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "expiresAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "senderId",
+        "receiverId",
+        "senderUsername",
+        "senderPhone",
+        "type",
+        "textContent",
+        "audioData",
+        "durationSec",
+        "createdAtMs",
+        "expiresAtMs",
+        "createdAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-verified admin membership document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "grantedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private NexoraOS account profile for each user."
+    },
+    "/users/{userId}/installedApps/{appId}": {
+      "schema": { "$ref": "#/entities/InstalledApp" },
+      "description": "Apps installed by the user on their NexoraOS Home Screen."
+    },
+    "/phoneDirectory/{phoneNumber}": {
+      "schema": { "$ref": "#/entities/PhoneDirectoryEntry" },
+      "description": "Exact-lookup directory mapping 0XXXXXX numbers to user UID and username."
+    },
+    "/storeApps/{appId}": {
+      "schema": { "$ref": "#/entities/StoreApp" },
+      "description": "Shared NexoraOS App Store catalog managed by admins."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Active chat threads between two NexoraOS users."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Ephemeral 24-hour text and voice messages within a conversation."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Privileged admin user records."
+    }
+  }
+}
