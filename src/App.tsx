@@ -1,12 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   BatteryFull,
   Check,
   ChevronLeft,
+  Clock as ClockBadgeIcon,
   Copy,
+  Maximize2,
+  Minimize2,
+  Moon,
+  MoonStar,
   Phone,
+  Plane,
   Signal,
+  SlidersHorizontal,
+  Sun,
+  Volume2,
+  VolumeX,
   Wifi,
   X,
 } from 'lucide-react';
@@ -16,9 +26,17 @@ import { SupabaseSetupScreen } from './components/SupabaseSetupScreen';
 import { AppStoreApp } from './components/AppStoreApp';
 import { MessagesApp } from './components/MessagesApp';
 import { SettingsApp } from './components/SettingsApp';
+import { ClockApp } from './components/ClockApp';
+import { CalendarApp } from './components/CalendarApp';
+import { CalculatorApp } from './components/CalculatorApp';
+import { NotesApp } from './components/NotesApp';
 import {
   AppStoreIcon,
+  CalculatorIcon,
+  CalendarIcon,
+  ClockIcon,
   MessagesIcon,
+  NotesIcon,
   SafeAppIcon,
   SettingsIcon,
 } from './components/SystemIcons';
@@ -28,23 +46,64 @@ import {
   fetchInstalledApps,
   fetchSession,
   fetchStoreApps,
+  fetchSystemClock,
   launchAppById,
   logoutAccount,
+  updateDevicePreferences,
+  updateUserSettings,
 } from './lib/nexoraSupabase';
-import { AuthState, InstalledApp, NexoraUser, StoreApp } from './types';
+import { playSystemTick } from './lib/sound';
+import {
+  AccentColorId,
+  AuthState,
+  DEFAULT_USER_PREFERENCES,
+  InstalledApp,
+  NexoraUser,
+  StoreApp,
+  SystemClockState,
+  UserPreferences,
+} from './types';
 
 type ActiveApp =
   | { kind: 'home' }
   | { kind: 'store' }
   | { kind: 'messages' }
+  | { kind: 'clock' }
+  | { kind: 'calendar' }
+  | { kind: 'calculator' }
+  | { kind: 'notes' }
   | { kind: 'settings' }
-  | { kind: 'custom'; id: string; name: string; htmlContent: string };
+  | { kind: 'custom'; id: string; name: string; htmlContent: string; miniMode: boolean };
 
 function getDeviceModeLabel(width: number): string {
   if (width < 640) return 'Smartphone-Ansicht';
   if (width < 1024) return 'Tablet-Ansicht';
   return 'Großbild- / Tablet-Ansicht';
 }
+
+function computeVirtualMs(clock: SystemClockState, realNowMs: number): number {
+  if (clock.mode === 'realtime') {
+    return realNowMs;
+  }
+  const elapsed = Math.max(0, realNowMs - clock.anchorRealMs);
+  return clock.baseVirtualMs + elapsed * clock.speed;
+}
+
+const ACCENT_RING_CLASSES: Record<AccentColorId, string> = {
+  sky: 'text-sky-300',
+  emerald: 'text-emerald-300',
+  violet: 'text-violet-300',
+  amber: 'text-amber-300',
+  rose: 'text-rose-300',
+};
+
+const ACCENT_BG_CLASSES: Record<AccentColorId, string> = {
+  sky: 'bg-sky-500',
+  emerald: 'bg-emerald-500',
+  violet: 'bg-violet-500',
+  amber: 'bg-amber-500',
+  rose: 'bg-rose-500',
+};
 
 export default function App() {
   const [booting, setBooting] = useState(true);
@@ -61,13 +120,35 @@ export default function App() {
   const [activeApp, setActiveApp] = useState<ActiveApp>({ kind: 'home' });
   const [launchingId, setLaunchingId] = useState<string | null>(null);
 
-  const [now, setNow] = useState(() => new Date());
+  // Global System Clock (synced across all NexoraOS devices)
+  const [clockState, setClockState] = useState<SystemClockState>(() => {
+    const now = Date.now();
+    return {
+      mode: 'realtime',
+      baseVirtualMs: now,
+      anchorRealMs: now,
+      speed: 1,
+      updatedAt: now,
+    };
+  });
+  const [clockSchemaOutdated, setClockSchemaOutdated] = useState(false);
+  const [realTickMs, setRealTickMs] = useState(() => Date.now());
+
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1200
   );
   const [copiedPhone, setCopiedPhone] = useState(false);
+  const [controlCenterOpen, setControlCenterOpen] = useState(false);
 
-  // Sync dark mode class on <html>
+  const prefs: UserPreferences = useMemo(
+    () => ({
+      ...DEFAULT_USER_PREFERENCES,
+      ...(user?.preferences || {}),
+    }),
+    [user?.preferences]
+  );
+
+  // Sync dark mode class & root font scale on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (user?.themeMode === 'dark') {
@@ -75,17 +156,35 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
-  }, [user?.themeMode]);
+    const fontSizePx =
+      prefs.fontScale === 'sm' ? '14.5px' : prefs.fontScale === 'lg' ? '17.5px' : '16px';
+    root.style.fontSize = fontSizePx;
+  }, [user?.themeMode, prefs.fontScale]);
 
-  // Real-time clock & viewport tracking
+  // Smooth virtual time ticker + viewport resize tracking
   useEffect(() => {
-    const clockTimer = window.setInterval(() => setNow(new Date()), 15_000);
+    const clockTimer = window.setInterval(() => setRealTickMs(Date.now()), 250);
     const onResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener('resize', onResize);
     return () => {
       window.clearInterval(clockTimer);
       window.removeEventListener('resize', onResize);
     };
+  }, []);
+
+  const virtualNow = useMemo(
+    () => new Date(computeVirtualMs(clockState, realTickMs)),
+    [clockState, realTickMs]
+  );
+
+  const syncSystemClock = useCallback(async () => {
+    try {
+      const res = await fetchSystemClock();
+      setClockState(res.clock);
+      setClockSchemaOutdated(res.schemaOutdated);
+    } catch {
+      // ignore transient poll failures
+    }
   }, []);
 
   const refreshStore = useCallback(async () => {
@@ -110,7 +209,7 @@ export default function App() {
       }
       setSupabaseSetup(null);
 
-      const auth = await fetchSession();
+      const [auth] = await Promise.all([fetchSession(), syncSystemClock()]);
       setUser(auth.user);
       setIsAdmin(Boolean(auth.isAdmin));
 
@@ -125,11 +224,19 @@ export default function App() {
     } finally {
       setBooting(false);
     }
-  }, [refreshStore, refreshInstalled]);
+  }, [refreshStore, refreshInstalled, syncSystemClock]);
 
   useEffect(() => {
     void bootSession();
   }, [bootSession]);
+
+  // Poll global system clock every 4s for all devices (even before login / on home)
+  useEffect(() => {
+    const clockPoll = window.setInterval(() => {
+      void syncSystemClock();
+    }, 4000);
+    return () => window.clearInterval(clockPoll);
+  }, [syncSystemClock]);
 
   // Periodic background sync for store updates when signed in
   const userId = user?.id;
@@ -147,7 +254,7 @@ export default function App() {
     setIsAdmin(Boolean(auth.isAdmin));
     setActiveApp({ kind: 'home' });
     if (auth.user) {
-      await Promise.all([refreshStore(), refreshInstalled()]);
+      await Promise.all([refreshStore(), refreshInstalled(), syncSystemClock()]);
     }
   }
 
@@ -159,12 +266,21 @@ export default function App() {
       setIsAdmin(false);
       setStoreApps([]);
       setInstalledApps([]);
+      setControlCenterOpen(false);
       setActiveApp({ kind: 'home' });
     }
   }
 
+  function openBuiltInApp(next: Exclude<ActiveApp, { kind: 'custom' }>) {
+    playSystemTick(prefs.soundEffects);
+    setControlCenterOpen(false);
+    setActiveApp(next);
+  }
+
   async function handleOpenCustomApp(appId: string) {
     if (launchingId) return;
+    playSystemTick(prefs.soundEffects);
+    setControlCenterOpen(false);
     setLaunchingId(appId);
     try {
       const app = await launchAppById(appId);
@@ -173,11 +289,42 @@ export default function App() {
         id: app.id,
         name: app.name,
         htmlContent: app.htmlContent,
+        // TikTok (and compact mobile mini-apps) open by default as a compact mini-app window inside the OS
+        miniMode: app.id === 'starter-tiktok',
       });
     } catch (err) {
       console.error(err);
     } finally {
       setLaunchingId(null);
+    }
+  }
+
+  async function quickPatchPreference(patch: Partial<UserPreferences>) {
+    if (!user) return;
+    playSystemTick(prefs.soundEffects);
+    const optimistic: NexoraUser = {
+      ...user,
+      preferences: { ...(user.preferences || {}), ...patch },
+    };
+    setUser(optimistic);
+    try {
+      const updated = await updateUserSettings(patch);
+      setUser(updated);
+    } catch {
+      // keep optimistic UI locally even if migration v2 SQL is pending
+    }
+  }
+
+  async function quickToggleTheme() {
+    if (!user) return;
+    playSystemTick(prefs.soundEffects);
+    const nextTheme = user.themeMode === 'dark' ? 'light' : 'dark';
+    setUser({ ...user, themeMode: nextTheme });
+    try {
+      const updated = await updateDevicePreferences({ themeMode: nextTheme });
+      setUser(updated);
+    } catch {
+      // ignore
     }
   }
 
@@ -225,16 +372,54 @@ export default function App() {
     );
   }
 
-  const timeStr = now.toLocaleTimeString('de-DE', {
+  const timeStr = virtualNow.toLocaleTimeString('de-DE', {
     hour: '2-digit',
     minute: '2-digit',
+    ...(prefs.showSeconds ? { second: '2-digit' } : {}),
+    hour12: !prefs.use24Hour,
   });
-  const dateStr = now.toLocaleDateString('de-DE', {
+
+  const statusTimeStr = virtualNow.toLocaleTimeString('de-DE', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: !prefs.use24Hour,
+  });
+
+  const dateStr = virtualNow.toLocaleDateString('de-DE', {
     weekday: 'long',
     day: 'numeric',
     month: 'long',
+    year: 'numeric',
   });
+
+  const weekdayShort = virtualNow
+    .toLocaleDateString('de-DE', { weekday: 'short' })
+    .replace('.', '')
+    .toUpperCase();
+  const dayNumber = virtualNow.getDate();
+
   const deviceModeLabel = getDeviceModeLabel(viewportWidth);
+  const animDuration = prefs.reduceMotion ? 0.05 : 0.22;
+  const dimOpacity = Math.max(0, Math.min(0.62, (100 - prefs.brightness) / 115));
+
+  const appTitle =
+    activeApp.kind === 'home'
+      ? 'NexoraOS'
+      : activeApp.kind === 'store'
+      ? 'App Store'
+      : activeApp.kind === 'messages'
+      ? 'Nachrichten'
+      : activeApp.kind === 'clock'
+      ? 'Uhr'
+      : activeApp.kind === 'calendar'
+      ? 'Kalender'
+      : activeApp.kind === 'calculator'
+      ? 'Rechner'
+      : activeApp.kind === 'notes'
+      ? 'Notizen'
+      : activeApp.kind === 'settings'
+      ? 'Einstellungen'
+      : activeApp.name;
 
   return (
     <div className="h-screen w-screen overflow-hidden relative select-none bg-slate-950 text-white flex flex-col">
@@ -246,33 +431,179 @@ export default function App() {
       />
       <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/10 to-black/45 pointer-events-none" />
 
+      {/* Display Brightness Overlay */}
+      <div
+        className="fixed inset-0 bg-black pointer-events-none z-[80] transition-opacity duration-150"
+        style={{ opacity: dimOpacity }}
+      />
+
+      {/* Status Bar */}
       <header className="relative z-40 h-11 px-4 sm:px-6 flex items-center justify-between text-xs font-medium text-white shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="font-mono-num font-semibold">{timeStr}</span>
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-mono-num font-semibold">{statusTimeStr}</span>
+          {clockState.mode === 'custom' && (
+            <span className="px-1.5 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[10px] font-mono-num font-semibold">
+              {clockState.speed === 0 ? 'Pause' : `${clockState.speed}×`}
+            </span>
+          )}
           <span className="hidden sm:inline text-white/75">· NexoraOS 1.0v</span>
         </div>
 
-        <div className="h-7 px-3.5 rounded-full bg-black/85 backdrop-blur-md border border-white/10 flex items-center gap-2 shadow-sm">
-          <span className="text-[11px] font-display font-semibold tracking-tight text-white/95">
-            {activeApp.kind === 'home'
-              ? 'NexoraOS'
-              : activeApp.kind === 'store'
-              ? 'App Store'
-              : activeApp.kind === 'messages'
-              ? 'Nachrichten'
-              : activeApp.kind === 'settings'
-              ? 'Einstellungen'
-              : activeApp.name}
+        <button
+          type="button"
+          onClick={() => setControlCenterOpen((v) => !v)}
+          className="h-7 px-3.5 rounded-full bg-black/85 hover:bg-black backdrop-blur-md border border-white/15 flex items-center gap-2 shadow-sm cursor-pointer transition-colors"
+          title="Kontrollzentrum öffnen"
+        >
+          <span className="text-[11px] font-display font-semibold tracking-tight text-white/95 truncate max-w-[140px]">
+            {appTitle}
           </span>
-        </div>
+        </button>
 
-        <div className="flex items-center gap-2 text-white/95">
-          <Signal className="w-3.5 h-3.5" />
-          <Wifi className="w-3.5 h-3.5" />
+        <button
+          type="button"
+          onClick={() => setControlCenterOpen((v) => !v)}
+          className="flex items-center gap-2 text-white/95 px-2.5 py-1 rounded-full hover:bg-white/15 transition-colors cursor-pointer"
+          title="Kontrollzentrum öffnen"
+        >
+          {prefs.doNotDisturb && <MoonStar className="w-3.5 h-3.5 text-violet-300" />}
+          {prefs.airplaneMode ? (
+            <Plane className="w-3.5 h-3.5 text-amber-300" />
+          ) : (
+            <>
+              <Signal className="w-3.5 h-3.5" />
+              <Wifi className="w-3.5 h-3.5" />
+            </>
+          )}
           <BatteryFull className="w-4 h-4" />
-        </div>
+        </button>
       </header>
 
+      {/* Control Center Popover */}
+      <AnimatePresence>
+        {controlCenterOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => setControlCenterOpen(false)}
+            />
+            <motion.div
+              initial={{ opacity: 0, y: -10, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.97 }}
+              transition={{ duration: 0.16 }}
+              className="fixed top-12 right-3 sm:right-6 z-50 w-80 rounded-3xl bg-slate-900/88 backdrop-blur-2xl border border-white/20 p-4 shadow-2xl text-white space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-display font-semibold text-white/80 flex items-center gap-1.5">
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  Kontrollzentrum
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openBuiltInApp({ kind: 'settings' })}
+                  className="text-[11px] font-semibold text-sky-300 hover:text-sky-200 cursor-pointer"
+                >
+                  Alle Einstellungen →
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => quickPatchPreference({ airplaneMode: !prefs.airplaneMode })}
+                  className={`h-12 px-3 rounded-2xl border flex items-center gap-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    prefs.airplaneMode
+                      ? 'bg-amber-500 border-amber-400 text-slate-950'
+                      : 'bg-white/10 border-white/15 hover:bg-white/15 text-white'
+                  }`}
+                >
+                  <Plane className="w-4 h-4 shrink-0" />
+                  <span>Flugmodus</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => quickPatchPreference({ doNotDisturb: !prefs.doNotDisturb })}
+                  className={`h-12 px-3 rounded-2xl border flex items-center gap-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    prefs.doNotDisturb
+                      ? 'bg-violet-500 border-violet-400 text-white'
+                      : 'bg-white/10 border-white/15 hover:bg-white/15 text-white'
+                  }`}
+                >
+                  <MoonStar className="w-4 h-4 shrink-0" />
+                  <span>Nicht stören</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={quickToggleTheme}
+                  className="h-12 px-3 rounded-2xl border bg-white/10 border-white/15 hover:bg-white/15 flex items-center gap-2.5 text-xs font-semibold cursor-pointer"
+                >
+                  {user.themeMode === 'dark' ? (
+                    <Moon className="w-4 h-4 text-sky-300 shrink-0" />
+                  ) : (
+                    <Sun className="w-4 h-4 text-amber-300 shrink-0" />
+                  )}
+                  <span>{user.themeMode === 'dark' ? 'Dunkelmodus' : 'Hellmodus'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => quickPatchPreference({ soundEffects: !prefs.soundEffects })}
+                  className={`h-12 px-3 rounded-2xl border flex items-center gap-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    prefs.soundEffects
+                      ? `${ACCENT_BG_CLASSES[prefs.accentColor]} border-white/25 text-white`
+                      : 'bg-white/10 border-white/15 hover:bg-white/15 text-white/75'
+                  }`}
+                >
+                  {prefs.soundEffects ? (
+                    <Volume2 className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <VolumeX className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>System-Töne</span>
+                </button>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-white/10 border border-white/10 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="flex items-center gap-1.5 text-white/85">
+                    <Sun className="w-3.5 h-3.5" />
+                    Helligkeit
+                  </span>
+                  <span className="font-mono-num font-semibold">{prefs.brightness}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={35}
+                  max={100}
+                  value={prefs.brightness}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    void quickPatchPreference({ brightness: val });
+                  }}
+                  className="w-full accent-sky-400 cursor-pointer"
+                />
+              </div>
+
+              <div className="p-3 rounded-2xl bg-white/10 border border-white/10 flex items-center justify-between text-xs">
+                <div className="flex items-center gap-2 text-white/85">
+                  <ClockBadgeIcon className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Globale System-Uhr</span>
+                </div>
+                <span className="font-mono-num font-semibold text-white">
+                  {clockState.mode === 'custom'
+                    ? `${clockState.speed === 0 ? 'Pausiert' : `${clockState.speed}×`}`
+                    : 'Echtzeit 1×'}
+                </span>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* Main Viewport */}
       <div className="relative z-20 flex-1 overflow-hidden">
         <AnimatePresence mode="wait">
           {activeApp.kind === 'home' ? (
@@ -281,27 +612,44 @@ export default function App() {
               initial={{ opacity: 0, scale: 0.97 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 1.03 }}
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: animDuration, ease: [0.16, 1, 0.3, 1] }}
               className="h-full w-full flex flex-col justify-between overflow-y-auto px-4 sm:px-8 lg:px-12 pt-4 pb-6"
             >
               <div className="max-w-6xl w-full mx-auto space-y-8">
+                {/* Top Widgets */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="rounded-3xl bg-white/15 backdrop-blur-2xl border border-white/25 p-5 sm:p-6 shadow-xl flex flex-col justify-between">
-                    <div className="text-xs font-medium text-white/80 capitalize">
-                      {dateStr}
+                  <button
+                    type="button"
+                    onClick={() => openBuiltInApp({ kind: 'clock' })}
+                    className="text-left rounded-3xl bg-white/15 hover:bg-white/20 backdrop-blur-2xl border border-white/25 p-5 sm:p-6 shadow-xl flex flex-col justify-between transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-white/85 capitalize">
+                        {dateStr}
+                      </span>
+                      {clockState.mode === 'custom' && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[10px] font-semibold">
+                          Admin-Zeit ({clockState.speed === 0 ? 'Pause' : `${clockState.speed}×`})
+                        </span>
+                      )}
                     </div>
                     <div className="text-4xl sm:text-5xl font-display font-bold tracking-tight font-mono-num mt-1">
                       {timeStr}
                     </div>
-                    <div className="mt-3 text-xs text-white/80">
-                      Angemeldet als{' '}
-                      <span className="font-semibold text-white">{user.username}</span>
+                    <div className="mt-3 text-xs text-white/80 flex items-center justify-between">
+                      <span>
+                        Angemeldet als{' '}
+                        <span className="font-semibold text-white">{user.username}</span>
+                      </span>
+                      <span className={`${ACCENT_RING_CLASSES[prefs.accentColor]} font-medium`}>
+                        Uhr öffnen →
+                      </span>
                     </div>
-                  </div>
+                  </button>
 
                   <div className="rounded-3xl bg-white/15 backdrop-blur-2xl border border-white/25 p-5 sm:p-6 shadow-xl flex flex-col justify-between">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-white/80 flex items-center gap-1.5">
+                      <span className="text-xs font-medium text-white/85 flex items-center gap-1.5">
                         <Phone className="w-3.5 h-3.5" />
                         Deine NexoraOS Nummer
                       </span>
@@ -323,18 +671,19 @@ export default function App() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setActiveApp({ kind: 'messages' })}
-                      className="mt-3 text-left text-xs text-sky-200 hover:text-white font-medium transition-colors cursor-pointer"
+                      onClick={() => openBuiltInApp({ kind: 'messages' })}
+                      className={`mt-3 text-left text-xs ${ACCENT_RING_CLASSES[prefs.accentColor]} hover:text-white font-medium transition-colors cursor-pointer`}
                     >
                       Nachrichten öffnen & Sprachnachricht senden →
                     </button>
                   </div>
                 </div>
 
+                {/* Home Screen Icon Grid */}
                 <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-4 gap-y-6">
                   <button
                     type="button"
-                    onClick={() => setActiveApp({ kind: 'store' })}
+                    onClick={() => openBuiltInApp({ kind: 'store' })}
                     className="group flex flex-col items-center gap-2 focus:outline-none cursor-pointer"
                   >
                     <div className="w-15 h-15 sm:w-16 sm:h-16 rounded-[22%] shadow-lg group-hover:scale-105 group-active:scale-95 transition-transform duration-150 overflow-hidden">
@@ -347,7 +696,7 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={() => setActiveApp({ kind: 'messages' })}
+                    onClick={() => openBuiltInApp({ kind: 'messages' })}
                     className="group relative flex flex-col items-center gap-2 focus:outline-none cursor-pointer"
                   >
                     <div className="relative w-15 h-15 sm:w-16 sm:h-16 rounded-[22%] shadow-lg group-hover:scale-105 group-active:scale-95 transition-transform duration-150">
@@ -360,7 +709,63 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={() => setActiveApp({ kind: 'settings' })}
+                    onClick={() => openBuiltInApp({ kind: 'clock' })}
+                    className="group flex flex-col items-center gap-2 focus:outline-none cursor-pointer"
+                  >
+                    <div className="w-15 h-15 sm:w-16 sm:h-16 rounded-[22%] shadow-lg group-hover:scale-105 group-active:scale-95 transition-transform duration-150 overflow-hidden">
+                      <ClockIcon className="w-full h-full" />
+                    </div>
+                    <span className="text-xs font-medium text-white drop-shadow-sm truncate max-w-full">
+                      Uhr
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openBuiltInApp({ kind: 'calendar' })}
+                    className="group flex flex-col items-center gap-2 focus:outline-none cursor-pointer"
+                  >
+                    <div className="w-15 h-15 sm:w-16 sm:h-16 rounded-[22%] shadow-lg group-hover:scale-105 group-active:scale-95 transition-transform duration-150 overflow-hidden">
+                      <CalendarIcon
+                        dayNumber={dayNumber}
+                        weekdayShort={weekdayShort}
+                        className="w-full h-full"
+                      />
+                    </div>
+                    <span className="text-xs font-medium text-white drop-shadow-sm truncate max-w-full">
+                      Kalender
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openBuiltInApp({ kind: 'calculator' })}
+                    className="group flex flex-col items-center gap-2 focus:outline-none cursor-pointer"
+                  >
+                    <div className="w-15 h-15 sm:w-16 sm:h-16 rounded-[22%] shadow-lg group-hover:scale-105 group-active:scale-95 transition-transform duration-150 overflow-hidden">
+                      <CalculatorIcon className="w-full h-full" />
+                    </div>
+                    <span className="text-xs font-medium text-white drop-shadow-sm truncate max-w-full">
+                      Rechner
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openBuiltInApp({ kind: 'notes' })}
+                    className="group flex flex-col items-center gap-2 focus:outline-none cursor-pointer"
+                  >
+                    <div className="w-15 h-15 sm:w-16 sm:h-16 rounded-[22%] shadow-lg group-hover:scale-105 group-active:scale-95 transition-transform duration-150 overflow-hidden">
+                      <NotesIcon className="w-full h-full" />
+                    </div>
+                    <span className="text-xs font-medium text-white drop-shadow-sm truncate max-w-full">
+                      Notizen
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openBuiltInApp({ kind: 'settings' })}
                     className="group flex flex-col items-center gap-2 focus:outline-none cursor-pointer"
                   >
                     <div className="w-15 h-15 sm:w-16 sm:h-16 rounded-[22%] shadow-lg group-hover:scale-105 group-active:scale-95 transition-transform duration-150 overflow-hidden">
@@ -393,29 +798,46 @@ export default function App() {
                 </div>
               </div>
 
+              {/* Adaptive Apple Dock */}
               <div className="mt-8 flex justify-center shrink-0">
-                <div className="px-4 py-3 rounded-[28px] bg-white/20 backdrop-blur-2xl border border-white/25 shadow-2xl flex items-center gap-4 sm:gap-6">
+                <div className="px-4 py-3 rounded-[28px] bg-white/20 backdrop-blur-2xl border border-white/25 shadow-2xl flex items-center gap-3.5 sm:gap-5">
                   <button
                     type="button"
-                    onClick={() => setActiveApp({ kind: 'store' })}
+                    onClick={() => openBuiltInApp({ kind: 'store' })}
                     title="App Store"
-                    className="w-13 h-13 sm:w-14 sm:h-14 rounded-[22%] hover:scale-110 active:scale-95 transition-transform duration-150 shadow-md cursor-pointer"
+                    className="w-12 h-12 sm:w-14 sm:h-14 rounded-[22%] hover:scale-110 active:scale-95 transition-transform duration-150 shadow-md cursor-pointer"
                   >
                     <AppStoreIcon className="w-full h-full" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setActiveApp({ kind: 'messages' })}
+                    onClick={() => openBuiltInApp({ kind: 'messages' })}
                     title="Nachrichten"
-                    className="relative w-13 h-13 sm:w-14 sm:h-14 rounded-[22%] hover:scale-110 active:scale-95 transition-transform duration-150 shadow-md cursor-pointer"
+                    className="w-12 h-12 sm:w-14 sm:h-14 rounded-[22%] hover:scale-110 active:scale-95 transition-transform duration-150 shadow-md cursor-pointer"
                   >
                     <MessagesIcon className="w-full h-full rounded-[22%]" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setActiveApp({ kind: 'settings' })}
+                    onClick={() => openBuiltInApp({ kind: 'clock' })}
+                    title="Uhr"
+                    className="w-12 h-12 sm:w-14 sm:h-14 rounded-[22%] hover:scale-110 active:scale-95 transition-transform duration-150 shadow-md cursor-pointer"
+                  >
+                    <ClockIcon className="w-full h-full" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openBuiltInApp({ kind: 'notes' })}
+                    title="Notizen"
+                    className="w-12 h-12 sm:w-14 sm:h-14 rounded-[22%] hover:scale-110 active:scale-95 transition-transform duration-150 shadow-md cursor-pointer"
+                  >
+                    <NotesIcon className="w-full h-full" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openBuiltInApp({ kind: 'settings' })}
                     title="Einstellungen"
-                    className="w-13 h-13 sm:w-14 sm:h-14 rounded-[22%] hover:scale-110 active:scale-95 transition-transform duration-150 shadow-md cursor-pointer"
+                    className="w-12 h-12 sm:w-14 sm:h-14 rounded-[22%] hover:scale-110 active:scale-95 transition-transform duration-150 shadow-md cursor-pointer"
                   >
                     <SettingsIcon className="w-full h-full" />
                   </button>
@@ -428,8 +850,12 @@ export default function App() {
               initial={{ opacity: 0, scale: 0.94, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 10 }}
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-              className="h-full w-full relative overflow-hidden bg-white dark:bg-slate-950 rounded-t-3xl sm:rounded-none shadow-2xl"
+              transition={{ duration: animDuration, ease: [0.16, 1, 0.3, 1] }}
+              className={`h-full w-full relative overflow-hidden ${
+                activeApp.kind === 'custom' && activeApp.miniMode
+                  ? 'bg-black/45 backdrop-blur-xl flex items-center justify-center p-3 sm:p-6 pb-16'
+                  : 'bg-white dark:bg-slate-950 rounded-t-3xl sm:rounded-none shadow-2xl'
+              }`}
             >
               {activeApp.kind === 'store' && (
                 <AppStoreApp
@@ -440,7 +866,28 @@ export default function App() {
                 />
               )}
 
-              {activeApp.kind === 'messages' && <MessagesApp user={user} />}
+              {activeApp.kind === 'messages' && (
+                <MessagesApp user={user} airplaneMode={prefs.airplaneMode} />
+              )}
+
+              {activeApp.kind === 'clock' && (
+                <ClockApp
+                  virtualNow={virtualNow}
+                  clockState={clockState}
+                  use24Hour={prefs.use24Hour}
+                  soundEnabled={prefs.soundEffects}
+                />
+              )}
+
+              {activeApp.kind === 'calendar' && (
+                <CalendarApp userId={user.id} virtualNow={virtualNow} />
+              )}
+
+              {activeApp.kind === 'calculator' && <CalculatorApp />}
+
+              {activeApp.kind === 'notes' && (
+                <NotesApp userId={user.id} virtualNow={virtualNow} />
+              )}
 
               {activeApp.kind === 'settings' && (
                 <SettingsApp
@@ -449,8 +896,15 @@ export default function App() {
                   installedApps={installedApps}
                   storeApps={storeApps}
                   deviceModeLabel={deviceModeLabel}
+                  virtualNow={virtualNow}
+                  clockState={clockState}
+                  clockSchemaOutdated={clockSchemaOutdated}
                   onUserUpdated={setUser}
                   onAdminChanged={setIsAdmin}
+                  onClockUpdated={(nextClock) => {
+                    setClockState(nextClock);
+                    setClockSchemaOutdated(false);
+                  }}
                   onRefreshStore={refreshStore}
                   onRefreshInstalled={refreshInstalled}
                   onResetComplete={(resetUser) => {
@@ -462,41 +916,99 @@ export default function App() {
               )}
 
               {activeApp.kind === 'custom' && (
-                <div className="h-full w-full flex flex-col bg-white dark:bg-slate-950 pb-14">
-                  <div className="h-12 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 shrink-0">
+                <div
+                  className={
+                    activeApp.miniMode
+                      ? 'w-full max-w-[390px] h-[min(740px,calc(100vh-8.5rem))] rounded-[34px] border border-white/25 shadow-2xl overflow-hidden flex flex-col bg-zinc-950'
+                      : 'h-full w-full flex flex-col bg-white dark:bg-slate-950 pb-14'
+                  }
+                >
+                  <div
+                    className={`h-12 px-3.5 border-b flex items-center justify-between shrink-0 ${
+                      activeApp.miniMode
+                        ? 'bg-zinc-900/95 border-white/10 text-white'
+                        : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
                     <button
                       type="button"
-                      onClick={() => setActiveApp({ kind: 'home' })}
-                      className="h-8 px-2.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 text-xs font-medium flex items-center gap-1 cursor-pointer"
+                      onClick={() => openBuiltInApp({ kind: 'home' })}
+                      className={`h-8 px-2.5 rounded-lg text-xs font-medium flex items-center gap-1 cursor-pointer ${
+                        activeApp.miniMode
+                          ? 'hover:bg-white/10 text-white/90'
+                          : 'hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                      }`}
                     >
                       <ChevronLeft className="w-4 h-4" />
                       <span>Home</span>
                     </button>
-                    <span className="text-sm font-display font-semibold truncate px-2">
-                      {activeApp.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveApp({ kind: 'home' })}
-                      className="w-8 h-8 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
-                      title="App schließen"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
+
+                    <div className="flex items-center gap-1.5 min-w-0 px-2">
+                      <span className="text-sm font-display font-semibold truncate">
+                        {activeApp.name}
+                      </span>
+                      {activeApp.miniMode && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-white/75 font-medium shrink-0">
+                          Mini-App
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setActiveApp((prev) =>
+                            prev.kind === 'custom'
+                              ? { ...prev, miniMode: !prev.miniMode }
+                              : prev
+                          )
+                        }
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer ${
+                          activeApp.miniMode
+                            ? 'hover:bg-white/10 text-white/85'
+                            : 'hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                        }`}
+                        title={
+                          activeApp.miniMode
+                            ? 'Als Vollbild anzeigen'
+                            : 'Als Mini-App-Fenster anzeigen'
+                        }
+                      >
+                        {activeApp.miniMode ? (
+                          <Maximize2 className="w-3.5 h-3.5" />
+                        ) : (
+                          <Minimize2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openBuiltInApp({ kind: 'home' })}
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer ${
+                          activeApp.miniMode
+                            ? 'hover:bg-white/10 text-white/85'
+                            : 'hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                        }`}
+                        title="App schließen"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                   <iframe
                     title={activeApp.name}
                     sandbox="allow-scripts allow-forms allow-modals"
                     srcDoc={activeApp.htmlContent}
-                    className="flex-1 w-full border-0 bg-white"
+                    className="flex-1 w-full border-0 bg-black"
                   />
                 </div>
               )}
 
+              {/* Bottom Apple Home Indicator */}
               <div className="fixed bottom-0 inset-x-0 z-50 h-14 bg-white/85 dark:bg-slate-900/85 backdrop-blur-xl border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-center px-6">
                 <button
                   type="button"
-                  onClick={() => setActiveApp({ kind: 'home' })}
+                  onClick={() => openBuiltInApp({ kind: 'home' })}
                   className="group flex flex-col items-center justify-center gap-1 py-2 px-10 cursor-pointer"
                 >
                   <span className="w-32 h-1.5 rounded-full bg-slate-900/75 dark:bg-white/80 group-hover:scale-x-110 transition-transform" />

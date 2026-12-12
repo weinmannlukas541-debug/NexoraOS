@@ -1,3 +1,38 @@
+export type AccentColorId = 'sky' | 'emerald' | 'violet' | 'amber' | 'rose';
+export type FontScaleId = 'sm' | 'md' | 'lg';
+
+export interface UserPreferences {
+  brightness: number; // 35..100
+  accentColor: AccentColorId;
+  fontScale: FontScaleId;
+  use24Hour: boolean;
+  showSeconds: boolean;
+  soundEffects: boolean;
+  doNotDisturb: boolean;
+  airplaneMode: boolean;
+  reduceMotion: boolean;
+}
+
+export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+  brightness: 100,
+  accentColor: 'sky',
+  fontScale: 'md',
+  use24Hour: true,
+  showSeconds: true,
+  soundEffects: true,
+  doNotDisturb: false,
+  airplaneMode: false,
+  reduceMotion: false,
+};
+
+export interface SystemClockState {
+  mode: 'realtime' | 'custom';
+  baseVirtualMs: number;
+  anchorRealMs: number;
+  speed: number;
+  updatedAt: number;
+}
+
 export interface NexoraUser {
   id: string;
   username: string;
@@ -6,6 +41,7 @@ export interface NexoraUser {
   themeMode: 'light' | 'dark';
   isSetupComplete: boolean;
   createdAt: number;
+  preferences?: Partial<UserPreferences>;
 }
 
 export interface AuthState {

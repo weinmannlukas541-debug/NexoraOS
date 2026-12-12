@@ -1,20 +1,30 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
+  Clock,
   Cloud,
   Copy,
+  Database,
   FileCode2,
+  Gauge,
+  HardDrive,
   ImagePlus,
   Info,
   LogOut,
   Moon,
+  MoonStar,
+  Palette,
+  Plane,
   Plus,
   RotateCcw,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Sun,
   Trash2,
+  Type,
   Upload,
+  Volume2,
 } from 'lucide-react';
 import {
   compressImageFile,
@@ -22,19 +32,27 @@ import {
   readFileAsText,
 } from '../lib/api';
 import {
+  adminSetSystemClock,
   createStoreApp,
   deleteStoreAppById,
+  getMigrationV2Sql,
   loginAsAdmin,
   logoutAdmin,
   resetDeviceAccount,
   uninstallAppById,
   updateDevicePreferences,
+  updateUserSettings,
 } from '../lib/nexoraSupabase';
 import {
+  AccentColorId,
   BUILTIN_WALLPAPERS,
+  DEFAULT_USER_PREFERENCES,
+  FontScaleId,
   InstalledApp,
   NexoraUser,
   StoreApp,
+  SystemClockState,
+  UserPreferences,
 } from '../types';
 import { SafeAppIcon } from './SystemIcons';
 
@@ -44,12 +62,49 @@ interface SettingsAppProps {
   installedApps: InstalledApp[];
   storeApps: StoreApp[];
   deviceModeLabel: string;
+  virtualNow: Date;
+  clockState: SystemClockState;
+  clockSchemaOutdated: boolean;
   onUserUpdated: (user: NexoraUser) => void;
   onAdminChanged: (isAdmin: boolean) => void;
+  onClockUpdated: (clock: SystemClockState) => void;
   onRefreshStore: () => Promise<void>;
   onRefreshInstalled: () => Promise<void>;
   onResetComplete: (user: NexoraUser) => void;
   onLogout: () => Promise<void>;
+}
+
+const ACCENT_OPTIONS: Array<{ id: AccentColorId; label: string; dotClass: string }> = [
+  { id: 'sky', label: 'Saphir', dotClass: 'bg-sky-500' },
+  { id: 'emerald', label: 'Smaragd', dotClass: 'bg-emerald-500' },
+  { id: 'violet', label: 'Violett', dotClass: 'bg-violet-500' },
+  { id: 'amber', label: 'Bernstein', dotClass: 'bg-amber-500' },
+  { id: 'rose', label: 'Koralle', dotClass: 'bg-rose-500' },
+];
+
+const SPEED_PRESETS = [
+  { label: 'Pause (0x)', value: 0 },
+  { label: '0.5x', value: 0.5 },
+  { label: '1x Echt', value: 1 },
+  { label: '2x', value: 2 },
+  { label: '10x', value: 10 },
+  { label: '60x (1m/s)', value: 60 },
+  { label: '600x', value: 600 },
+  { label: '3600x (1h/s)', value: 3600 },
+];
+
+function formatDateInput(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatTimeInput(d: Date): string {
+  const h = String(d.getHours()).padStart(2, '0');
+  const m = String(d.getMinutes()).padStart(2, '0');
+  const s = String(d.getSeconds()).padStart(2, '0');
+  return `${h}:${m}:${s}`;
 }
 
 export function SettingsApp({
@@ -58,17 +113,39 @@ export function SettingsApp({
   installedApps,
   storeApps,
   deviceModeLabel,
+  virtualNow,
+  clockState,
+  clockSchemaOutdated,
   onUserUpdated,
   onAdminChanged,
+  onClockUpdated,
   onRefreshStore,
   onRefreshInstalled,
   onResetComplete,
   onLogout,
 }: SettingsAppProps) {
+  const prefs: UserPreferences = {
+    ...DEFAULT_USER_PREFERENCES,
+    ...(user.preferences || {}),
+  };
+
   const [copied, setCopied] = useState(false);
   const [adminPasscode, setAdminPasscode] = useState('');
   const [adminError, setAdminError] = useState('');
   const [adminLoading, setAdminLoading] = useState(false);
+
+  // Admin Global Clock Editor
+  const [clockDate, setClockDate] = useState(() => formatDateInput(virtualNow));
+  const [clockTime, setClockTime] = useState(() => formatTimeInput(virtualNow));
+  const [clockSpeed, setClockSpeed] = useState<number>(clockState.speed);
+  const [clockSaving, setClockSaving] = useState(false);
+  const [clockMessage, setClockMessage] = useState('');
+  const [clockError, setClockError] = useState('');
+  const [copiedSql, setCopiedSql] = useState(false);
+
+  useEffect(() => {
+    setClockSpeed(clockState.speed);
+  }, [clockState.speed]);
 
   const [showNewAppForm, setShowNewAppForm] = useState(false);
   const [appName, setAppName] = useState('');
@@ -90,6 +167,12 @@ export function SettingsApp({
     setTimeout(() => setCopied(false), 1800);
   }
 
+  function copyMigrationSql() {
+    navigator.clipboard?.writeText(getMigrationV2Sql());
+    setCopiedSql(true);
+    setTimeout(() => setCopiedSql(false), 2200);
+  }
+
   async function updatePrefs(patch: { wallpaper?: string; themeMode?: 'light' | 'dark' }) {
     setPrefError('');
     try {
@@ -99,6 +182,21 @@ export function SettingsApp({
       setPrefError(
         err instanceof Error ? err.message : 'Einstellung konnte nicht gespeichert werden.'
       );
+    }
+  }
+
+  async function updateExtraSettings(patch: Partial<UserPreferences>) {
+    setPrefError('');
+    // Optimistically reflect immediately on the device
+    onUserUpdated({
+      ...user,
+      preferences: { ...prefs, ...patch },
+    });
+    try {
+      const updatedUser = await updateUserSettings(patch);
+      onUserUpdated(updatedUser);
+    } catch {
+      // If user hasn't run migration_v2.sql yet, keep local state cleanly without crashing
     }
   }
 
@@ -127,6 +225,8 @@ export function SettingsApp({
     try {
       await loginAsAdmin(adminPasscode);
       setAdminPasscode('');
+      setClockDate(formatDateInput(virtualNow));
+      setClockTime(formatTimeInput(virtualNow));
       onAdminChanged(true);
     } catch (err) {
       setAdminError(err instanceof Error ? err.message : 'Anmeldung fehlgeschlagen.');
@@ -141,6 +241,63 @@ export function SettingsApp({
     } finally {
       onAdminChanged(false);
       setShowNewAppForm(false);
+    }
+  }
+
+  async function handleSaveGlobalClock(e: React.FormEvent) {
+    e.preventDefault();
+    setClockError('');
+    setClockMessage('');
+    const parsed = new Date(`${clockDate}T${clockTime || '00:00:00'}`);
+    if (Number.isNaN(parsed.getTime())) {
+      setClockError('Bitte gültiges Datum und Uhrzeit eingeben.');
+      return;
+    }
+    setClockSaving(true);
+    try {
+      const next = await adminSetSystemClock({
+        mode: 'custom',
+        virtualMs: parsed.getTime(),
+        speed: clockSpeed,
+      });
+      onClockUpdated(next);
+      setClockMessage('Globale Systemzeit & Geschwindigkeit für ALLE Geräte aktualisiert!');
+    } catch (err) {
+      setClockError(
+        err instanceof Error
+          ? err.message
+          : 'Bitte zuerst das neue SQL-Skript in Supabase ausführen.'
+      );
+    } finally {
+      setClockSaving(false);
+    }
+  }
+
+  async function handleResetGlobalClock() {
+    setClockError('');
+    setClockMessage('');
+    setClockSaving(true);
+    try {
+      const nowMs = Date.now();
+      const next = await adminSetSystemClock({
+        mode: 'realtime',
+        virtualMs: nowMs,
+        speed: 1,
+      });
+      onClockUpdated(next);
+      const d = new Date(nowMs);
+      setClockDate(formatDateInput(d));
+      setClockTime(formatTimeInput(d));
+      setClockSpeed(1);
+      setClockMessage('Systemzeit auf allen Geräten auf Echtzeit (1x) zurückgesetzt.');
+    } catch (err) {
+      setClockError(
+        err instanceof Error
+          ? err.message
+          : 'Bitte zuerst das neue SQL-Skript in Supabase ausführen.'
+      );
+    } finally {
+      setClockSaving(false);
     }
   }
 
@@ -251,9 +408,24 @@ export function SettingsApp({
     }
   }
 
+  const liveDateTimeLabel = virtualNow.toLocaleString('de-DE', {
+    weekday: 'short',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: !prefs.use24Hour,
+  });
+
+  const usedStorageMb = 148 + installedApps.length * 14;
+  const maxStorageMb = 2048;
+
   return (
     <div className="h-full w-full overflow-y-auto bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-24">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+        {/* System-Info Header */}
         <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 sm:p-8 shadow-sm">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-4">
@@ -308,7 +480,7 @@ export function SettingsApp({
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4">
               <div className="text-xs text-slate-500 dark:text-slate-400">Installierte Apps</div>
               <div className="text-base font-semibold mt-0.5 font-mono-num">
-                {installedApps.length} Store-Apps + 3 System-Apps
+                {installedApps.length} Store-Apps + 7 System-Apps
               </div>
             </div>
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4">
@@ -319,18 +491,187 @@ export function SettingsApp({
               </div>
             </div>
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4">
-              <div className="text-xs text-slate-500 dark:text-slate-400">Nachrichten-Speicher</div>
-              <div className="text-base font-semibold mt-0.5">24 Stunden Aufbewahrung</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">Systemzeit-Status</div>
+              <div className="text-base font-semibold mt-0.5 font-mono-num">
+                {clockState.mode === 'custom'
+                  ? `Admin-Zeit (${clockState.speed}x)`
+                  : 'Echtzeit (1x)'}
+              </div>
             </div>
           </div>
         </section>
 
+        {/* Datum & Uhrzeit (+ Admin Globale Zeitsteuerung) */}
+        <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 space-y-5 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center">
+                <Clock className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-lg font-display font-bold">Datum & Uhrzeit</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
+                  Aktuell: {liveDateTimeLabel} · Tempo: {clockState.speed}x
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex items-center justify-between gap-3 cursor-pointer">
+              <div>
+                <div className="text-sm font-semibold">24-Stunden-Format</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Zeigt 14:30 statt 2:30 PM
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.use24Hour}
+                onChange={(e) => updateExtraSettings({ use24Hour: e.target.checked })}
+                className="w-5 h-5 accent-sky-500 cursor-pointer"
+              />
+            </label>
+
+            <label className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex items-center justify-between gap-3 cursor-pointer">
+              <div>
+                <div className="text-sm font-semibold">Sekunden anzeigen</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Live-Sekunden im Home-Widget
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.showSeconds}
+                onChange={(e) => updateExtraSettings({ showSeconds: e.target.checked })}
+                className="w-5 h-5 accent-sky-500 cursor-pointer"
+              />
+            </label>
+          </div>
+
+          {isAdmin && (
+            <form
+              onSubmit={handleSaveGlobalClock}
+              className="rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60 p-5 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Gauge className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <h3 className="text-sm font-display font-bold">
+                    Admin: Globale Zeit & Geschwindigkeit (ALLE Geräte)
+                  </h3>
+                </div>
+                <span className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
+                  Wirkt sofort geräteübergreifend
+                </span>
+              </div>
+
+              {clockSchemaOutdated && (
+                <div className="rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
+                  <span className="flex items-center gap-1.5">
+                    <Database className="w-4 h-4 shrink-0" />
+                    Führe einmalig die SQL-Migration v2 in Supabase aus, damit alle Geräte synchronisieren.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={copyMigrationSql}
+                    className="h-8 px-3 rounded-lg bg-amber-500 text-slate-950 font-semibold shrink-0 cursor-pointer"
+                  >
+                    {copiedSql ? 'SQL kopiert!' : 'SQL-Migration kopieren'}
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Systemdatum</label>
+                  <input
+                    type="date"
+                    required
+                    value={clockDate}
+                    onChange={(e) => setClockDate(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Systemzeit</label>
+                  <input
+                    type="time"
+                    step="1"
+                    required
+                    value={clockTime}
+                    onChange={(e) => setClockTime(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    Geschwindigkeit (0 – 86400x)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={86400}
+                    step="0.5"
+                    value={clockSpeed}
+                    onChange={(e) => setClockSpeed(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full h-10 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-mono-num"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {SPEED_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setClockSpeed(preset.value)}
+                    className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                      clockSpeed === preset.value
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              {clockError && <p className="text-xs text-rose-500">{clockError}</p>}
+              {clockMessage && (
+                <p className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+                  {clockMessage}
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="submit"
+                  disabled={clockSaving}
+                  className="h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {clockSaving ? 'Speichere...' : 'Für ALLE Geräte übernehmen'}
+                </button>
+                <button
+                  type="button"
+                  disabled={clockSaving}
+                  onClick={handleResetGlobalClock}
+                  className="h-10 px-4 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  Auf Echtzeit zurücksetzen
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+
+        {/* Anzeige, Helligkeit, Akzentfarbe & Schriftgröße */}
         <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 space-y-5 shadow-sm">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h2 className="text-lg font-display font-bold">Hintergrundbild & Design</h2>
+              <h2 className="text-lg font-display font-bold">Anzeige, Helligkeit & Hintergrund</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Wähle ein System-Hintergrundbild oder lade dein eigenes Foto hoch.
+                Passe Design, Bildschirmhelligkeit, Akzentfarbe und Hintergrundbild an.
               </p>
             </div>
 
@@ -359,6 +700,75 @@ export function SettingsApp({
                 <Moon className="w-3.5 h-3.5" />
                 <span>Dunkel</span>
               </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 space-y-2.5">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <Sun className="w-3.5 h-3.5 text-amber-500" />
+                  Bildschirmhelligkeit
+                </span>
+                <span className="font-mono-num">{prefs.brightness}%</span>
+              </div>
+              <input
+                type="range"
+                min={35}
+                max={100}
+                value={prefs.brightness}
+                onChange={(e) => updateExtraSettings({ brightness: Number(e.target.value) })}
+                className="w-full accent-sky-500 cursor-pointer"
+              />
+            </div>
+
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 space-y-2.5">
+              <div className="text-xs font-semibold flex items-center gap-1.5">
+                <Palette className="w-3.5 h-3.5 text-sky-500" />
+                <span>Akzentfarbe</span>
+              </div>
+              <div className="flex items-center gap-2">
+                {ACCENT_OPTIONS.map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    title={a.label}
+                    onClick={() => updateExtraSettings({ accentColor: a.id })}
+                    className={`w-7 h-7 rounded-full ${a.dotClass} cursor-pointer transition-transform ${
+                      prefs.accentColor === a.id
+                        ? 'ring-2 ring-offset-2 ring-slate-900 dark:ring-white scale-110'
+                        : 'opacity-75 hover:opacity-100'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 space-y-2.5">
+              <div className="text-xs font-semibold flex items-center gap-1.5">
+                <Type className="w-3.5 h-3.5 text-indigo-500" />
+                <span>Schriftgröße</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {([
+                  { id: 'sm', label: 'Klein' },
+                  { id: 'md', label: 'Normal' },
+                  { id: 'lg', label: 'Groß' },
+                ] as Array<{ id: FontScaleId; label: string }>).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => updateExtraSettings({ fontScale: opt.id })}
+                    className={`h-8 rounded-lg text-xs font-semibold cursor-pointer ${
+                      prefs.fontScale === opt.id
+                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950'
+                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -401,6 +811,117 @@ export function SettingsApp({
           {prefError && <p className="text-xs text-rose-500">{prefError}</p>}
         </section>
 
+        {/* Töne, Fokus, Verbindungen & Speicher */}
+        <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 space-y-5 shadow-sm">
+          <h2 className="text-lg font-display font-bold">Verbindungen, Fokus & Speicher</h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex items-center justify-between gap-3 cursor-pointer">
+              <div className="flex items-center gap-3">
+                <Plane className="w-4 h-4 text-amber-500 shrink-0" />
+                <div>
+                  <div className="text-sm font-semibold">Flugmodus</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Deaktiviert das Senden von Nachrichten
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.airplaneMode}
+                onChange={(e) => updateExtraSettings({ airplaneMode: e.target.checked })}
+                className="w-5 h-5 accent-amber-500 cursor-pointer"
+              />
+            </label>
+
+            <label className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex items-center justify-between gap-3 cursor-pointer">
+              <div className="flex items-center gap-3">
+                <MoonStar className="w-4 h-4 text-indigo-500 shrink-0" />
+                <div>
+                  <div className="text-sm font-semibold">Nicht stören</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Blendet Mitteilungs-Hinweise aus
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.doNotDisturb}
+                onChange={(e) => updateExtraSettings({ doNotDisturb: e.target.checked })}
+                className="w-5 h-5 accent-indigo-500 cursor-pointer"
+              />
+            </label>
+
+            <label className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex items-center justify-between gap-3 cursor-pointer">
+              <div className="flex items-center gap-3">
+                <Volume2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                <div>
+                  <div className="text-sm font-semibold">System-Töne</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Klick- und Timer-Signaltöne
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.soundEffects}
+                onChange={(e) => updateExtraSettings({ soundEffects: e.target.checked })}
+                className="w-5 h-5 accent-emerald-500 cursor-pointer"
+              />
+            </label>
+
+            <label className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex items-center justify-between gap-3 cursor-pointer">
+              <div className="flex items-center gap-3">
+                <Sparkles className="w-4 h-4 text-sky-500 shrink-0" />
+                <div>
+                  <div className="text-sm font-semibold">Bewegung reduzieren</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Sanftere Übergänge ohne Zoom
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.reduceMotion}
+                onChange={(e) => updateExtraSettings({ reduceMotion: e.target.checked })}
+                className="w-5 h-5 accent-sky-500 cursor-pointer"
+              />
+            </label>
+          </div>
+
+          <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 space-y-2.5">
+            <div className="flex items-center justify-between text-xs font-semibold">
+              <span className="flex items-center gap-1.5">
+                <HardDrive className="w-4 h-4 text-slate-500" />
+                NexoraOS Speicher
+              </span>
+              <span className="font-mono-num text-slate-500 dark:text-slate-400">
+                {usedStorageMb} MB von {maxStorageMb} MB belegt
+              </span>
+            </div>
+            <div className="h-3 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden flex">
+              <div className="bg-sky-500 h-full" style={{ width: '7%' }} title="NexoraOS System" />
+              <div
+                className="bg-emerald-500 h-full"
+                style={{ width: `${Math.min(40, installedApps.length * 2)}%` }}
+                title="Installierte Apps"
+              />
+              <div className="bg-amber-400 h-full" style={{ width: '3%' }} title="24h Cache" />
+            </div>
+            <div className="flex flex-wrap gap-4 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-sky-500" /> NexoraOS 1.0v
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" /> Store-Apps ({installedApps.length})
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-amber-400" /> Nachrichten (24h Auto-Löschung)
+              </span>
+            </div>
+          </div>
+        </section>
+
         {/* Admin Panel */}
         <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 space-y-5 shadow-sm">
           <div className="flex items-center justify-between gap-4">
@@ -412,8 +933,8 @@ export function SettingsApp({
                 <h2 className="text-lg font-display font-bold">Als Admin anmelden</h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {isAdmin
-                    ? 'Admin-Zugriff aktiv · HTML-Apps im App Store hochladen & löschen'
-                    : 'Melde dich als Admin an, um neue HTML-Apps in den App Store hochzuladen.'}
+                    ? 'Admin-Zugriff aktiv · HTML-Apps hochladen & globale Systemzeit für alle Geräte steuern'
+                    : 'Melde dich als Admin an, um HTML-Apps hochzuladen und die globale Systemzeit zu steuern.'}
                 </p>
               </div>
             </div>

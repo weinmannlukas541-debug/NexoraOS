@@ -25,6 +25,7 @@ import { ChatMessage, ChatPartner, NexoraUser } from '../types';
 
 interface MessagesAppProps {
   user: NexoraUser;
+  airplaneMode?: boolean;
 }
 
 interface PartnerSummary {
@@ -136,7 +137,7 @@ function VoiceBubble({
   );
 }
 
-export function MessagesApp({ user }: MessagesAppProps) {
+export function MessagesApp({ user, airplaneMode = false }: MessagesAppProps) {
   const [threads, setThreads] = useState<ChatPartner[]>([]);
   const [activePartner, setActivePartner] = useState<PartnerSummary | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -222,6 +223,10 @@ export function MessagesApp({ user }: MessagesAppProps) {
 
   async function handleSendText(e: React.FormEvent) {
     e.preventDefault();
+    if (airplaneMode) {
+      setError('Flugmodus ist aktiv. Deaktiviere ihn, um Nachrichten zu senden.');
+      return;
+    }
     if (!activePartner || !textInput.trim() || sending) return;
     const text = textInput.trim();
     setSending(true);
@@ -542,6 +547,11 @@ export function MessagesApp({ user }: MessagesAppProps) {
               <div ref={bottomRef} />
             </div>
 
+            {airplaneMode && (
+              <div className="px-4 py-2 bg-amber-50 dark:bg-amber-950/50 text-xs text-amber-700 dark:text-amber-300 border-t border-amber-200 dark:border-amber-800">
+                Flugmodus ist aktiv – Nachrichten werden erst nach dem Ausschalten gesendet.
+              </div>
+            )}
             {error && (
               <div className="px-4 py-2 bg-rose-50 dark:bg-rose-950/60 text-xs text-rose-600 dark:text-rose-200 border-t border-rose-200 dark:border-rose-900">
                 {error}

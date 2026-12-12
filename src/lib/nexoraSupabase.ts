@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import schemaSql from '../../supabase/schema.sql?raw';
+import migrationV2Sql from '../../supabase/migration_v2.sql?raw';
 import {
   AuthState,
   ChatMessage,
@@ -7,6 +8,8 @@ import {
   InstalledApp,
   NexoraUser,
   StoreApp,
+  SystemClockState,
+  UserPreferences,
 } from '../types';
 
 const SUPABASE_URL =
@@ -226,6 +229,59 @@ export async function updateDevicePreferences(patch: {
     p_now: Date.now(),
   });
   return res.user;
+}
+
+export async function updateUserSettings(
+  preferences: Partial<UserPreferences>
+): Promise<NexoraUser> {
+  const tokenHash = await requireTokenHash();
+  const res = await callRpc<{ user: NexoraUser }>('nexora_update_user_settings', {
+    p_token_hash: tokenHash,
+    p_preferences: preferences,
+    p_now: Date.now(),
+  });
+  return res.user;
+}
+
+export async function fetchSystemClock(): Promise<{
+  clock: SystemClockState;
+  schemaOutdated: boolean;
+}> {
+  try {
+    const clock = await callRpc<SystemClockState>('nexora_get_system_clock');
+    return { clock, schemaOutdated: false };
+  } catch {
+    const now = Date.now();
+    return {
+      clock: {
+        mode: 'realtime',
+        baseVirtualMs: now,
+        anchorRealMs: now,
+        speed: 1,
+        updatedAt: now,
+      },
+      schemaOutdated: true,
+    };
+  }
+}
+
+export async function adminSetSystemClock(input: {
+  mode: 'realtime' | 'custom';
+  virtualMs: number;
+  speed: number;
+}): Promise<SystemClockState> {
+  const tokenHash = await requireTokenHash();
+  return callRpc<SystemClockState>('nexora_admin_set_system_clock', {
+    p_token_hash: tokenHash,
+    p_mode: input.mode,
+    p_virtual_ms: Math.round(input.virtualMs),
+    p_speed: input.speed,
+    p_now: Date.now(),
+  });
+}
+
+export function getMigrationV2Sql(): string {
+  return migrationV2Sql;
 }
 
 export async function resetDeviceAccount(): Promise<NexoraUser> {

@@ -59,6 +59,71 @@ export function SettingsIcon({ className = 'w-14 h-14' }: { className?: string }
   );
 }
 
+export function ClockIcon({ className = 'w-14 h-14' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 120 120" className={className} aria-hidden="true">
+      <rect width="120" height="120" rx="28" fill="#18181b" />
+      <circle cx="60" cy="60" r="42" fill="#fafafa" />
+      <line x1="60" y1="60" x2="60" y2="33" stroke="#18181b" strokeWidth="5.5" strokeLinecap="round" />
+      <line x1="60" y1="60" x2="80" y2="66" stroke="#18181b" strokeWidth="4.5" strokeLinecap="round" />
+      <line x1="60" y1="66" x2="46" y2="82" stroke="#f97316" strokeWidth="2.5" strokeLinecap="round" />
+      <circle cx="60" cy="60" r="4" fill="#f97316" />
+    </svg>
+  );
+}
+
+export function CalendarIcon({
+  dayNumber,
+  weekdayShort,
+  className = 'w-14 h-14',
+}: {
+  dayNumber?: number;
+  weekdayShort?: string;
+  className?: string;
+}) {
+  return (
+    <div
+      className={`${className} rounded-[22%] bg-white flex flex-col items-center justify-center overflow-hidden shadow-inner select-none`}
+    >
+      <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-rose-500 leading-none">
+        {weekdayShort || 'TAG'}
+      </span>
+      <span className="text-2xl sm:text-3xl font-display font-bold text-slate-900 leading-tight font-mono-num">
+        {dayNumber ?? 12}
+      </span>
+    </div>
+  );
+}
+
+export function CalculatorIcon({ className = 'w-14 h-14' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 120 120" className={className} aria-hidden="true">
+      <rect width="120" height="120" rx="28" fill="#18181b" />
+      <rect x="24" y="20" width="72" height="22" rx="6" fill="#27272a" />
+      <circle cx="35" cy="58" r="8" fill="#52525b" />
+      <circle cx="60" cy="58" r="8" fill="#52525b" />
+      <circle cx="85" cy="58" r="8" fill="#f59e0b" />
+      <circle cx="35" cy="80" r="8" fill="#52525b" />
+      <circle cx="60" cy="80" r="8" fill="#52525b" />
+      <circle cx="85" cy="80" r="8" fill="#f59e0b" />
+      <rect x="27" y="94" width="41" height="12" rx="6" fill="#52525b" />
+      <circle cx="85" cy="100" r="6" fill="#f59e0b" />
+    </svg>
+  );
+}
+
+export function NotesIcon({ className = 'w-14 h-14' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 120 120" className={className} aria-hidden="true">
+      <rect width="120" height="120" rx="28" fill="#ffffff" />
+      <path d="M0 28C0 12.5 12.5 0 28 0H92C107.5 0 120 12.5 120 28V38H0V28Z" fill="#f59e0b" />
+      <line x1="18" y1="58" x2="102" y2="58" stroke="#e4e4e7" strokeWidth="4" strokeLinecap="round" />
+      <line x1="18" y1="76" x2="102" y2="76" stroke="#e4e4e7" strokeWidth="4" strokeLinecap="round" />
+      <line x1="18" y1="94" x2="78" y2="94" stroke="#e4e4e7" strokeWidth="4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function SafeAppIcon({
   src,
   name,
