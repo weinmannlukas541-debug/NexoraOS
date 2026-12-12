@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BatteryCharging,
+  Bell,
   Check,
   Clock,
   Cloud,
@@ -10,6 +12,8 @@ import {
   HardDrive,
   ImagePlus,
   Info,
+  Layers,
+  LayoutGrid,
   LogOut,
   Moon,
   MoonStar,
@@ -36,6 +40,7 @@ import {
   createStoreApp,
   deleteStoreAppById,
   getMigrationV2Sql,
+  getMigrationV3Sql,
   loginAsAdmin,
   logoutAdmin,
   resetDeviceAccount,
@@ -161,6 +166,8 @@ export function SettingsApp({
   const [resetting, setResetting] = useState(false);
   const [prefError, setPrefError] = useState('');
 
+  const [copiedV3Sql, setCopiedV3Sql] = useState(false);
+
   function copyPhone() {
     navigator.clipboard?.writeText(user.phoneNumber);
     setCopied(true);
@@ -171,6 +178,12 @@ export function SettingsApp({
     navigator.clipboard?.writeText(getMigrationV2Sql());
     setCopiedSql(true);
     setTimeout(() => setCopiedSql(false), 2200);
+  }
+
+  function copyMigrationV3Sql() {
+    navigator.clipboard?.writeText(getMigrationV3Sql());
+    setCopiedV3Sql(true);
+    setTimeout(() => setCopiedV3Sql(false), 2200);
   }
 
   async function updatePrefs(patch: { wallpaper?: string; themeMode?: 'light' | 'dark' }) {
@@ -434,7 +447,7 @@ export function SettingsApp({
               </div>
               <div>
                 <h1 className="text-3xl sm:text-4xl font-display font-extrabold tracking-tight">
-                  NexoraOS 1.0v
+                  NexoraOS V.2
                 </h1>
                 <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
                   System-Einstellungen & Geräteinformationen
@@ -451,7 +464,7 @@ export function SettingsApp({
           <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4">
               <div className="text-xs text-slate-500 dark:text-slate-400">Systemversion</div>
-              <div className="text-base font-semibold mt-0.5">NexoraOS 1.0v</div>
+              <div className="text-base font-semibold mt-0.5">NexoraOS V.2 (2.0)</div>
             </div>
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4">
               <div className="text-xs text-slate-500 dark:text-slate-400">Benutzername</div>
@@ -480,7 +493,7 @@ export function SettingsApp({
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4">
               <div className="text-xs text-slate-500 dark:text-slate-400">Installierte Apps</div>
               <div className="text-base font-semibold mt-0.5 font-mono-num">
-                {installedApps.length} Store-Apps + 7 System-Apps
+                {installedApps.length} Store-Apps + 11 System-Apps
               </div>
             </div>
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4">
@@ -910,7 +923,7 @@ export function SettingsApp({
             </div>
             <div className="flex flex-wrap gap-4 text-[11px] text-slate-500 dark:text-slate-400">
               <span className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-sky-500" /> NexoraOS 1.0v
+                <span className="w-2 h-2 rounded-full bg-sky-500" /> NexoraOS V.2
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-emerald-500" /> Store-Apps ({installedApps.length})
@@ -918,6 +931,143 @@ export function SettingsApp({
               <span className="flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-amber-400" /> Nachrichten (24h Auto-Löschung)
               </span>
+            </div>
+          </div>
+        </section>
+
+        {/* NexoraOS V.2 Mitteilungen, Widgets & Oberfläche */}
+        <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 space-y-5 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-display font-bold">Mitteilungen, Home & V.2 Extras</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Steuere Live-Nachrichtenbanner, Dynamic Pill, Widgets und Energieoptionen.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={copyMigrationV3Sql}
+              className="h-9 px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer self-start"
+            >
+              <Database className="w-3.5 h-3.5 text-sky-500" />
+              <span>{copiedV3Sql ? 'V.2 SQL kopiert' : 'V.2 SQL für Supabase kopieren'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex items-center justify-between gap-3 cursor-pointer">
+              <div className="flex items-center gap-3">
+                <Bell className="w-4 h-4 text-rose-500 shrink-0" />
+                <div>
+                  <div className="text-sm font-semibold">Nachrichten-Banner</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Pop-up bei neuen Chat-Nachrichten anzeigen
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.messageNotifications}
+                onChange={(e) => updateExtraSettings({ messageNotifications: e.target.checked })}
+                className="w-5 h-5 accent-rose-500 cursor-pointer"
+              />
+            </label>
+
+            <label className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex items-center justify-between gap-3 cursor-pointer">
+              <div className="flex items-center gap-3">
+                <Volume2 className="w-4 h-4 text-sky-500 shrink-0" />
+                <div>
+                  <div className="text-sm font-semibold">Benachrichtigungston</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Signalton bei neuer Nachricht abspielen
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.notificationSound}
+                onChange={(e) => updateExtraSettings({ notificationSound: e.target.checked })}
+                className="w-5 h-5 accent-sky-500 cursor-pointer"
+              />
+            </label>
+
+            <label className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex items-center justify-between gap-3 cursor-pointer">
+              <div className="flex items-center gap-3">
+                <LayoutGrid className="w-4 h-4 text-emerald-500 shrink-0" />
+                <div>
+                  <div className="text-sm font-semibold">Home-Widgets anzeigen</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Uhr, Wetter, Musik & Nummer auf dem Startbildschirm
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.showWidgets}
+                onChange={(e) => updateExtraSettings({ showWidgets: e.target.checked })}
+                className="w-5 h-5 accent-emerald-500 cursor-pointer"
+              />
+            </label>
+
+            <label className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex items-center justify-between gap-3 cursor-pointer">
+              <div className="flex items-center gap-3">
+                <Layers className="w-4 h-4 text-violet-500 shrink-0" />
+                <div>
+                  <div className="text-sm font-semibold">Dynamic Bar oben</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Live-Aktivität für Musik, Zeit & Hinweise
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.showDynamicIsland}
+                onChange={(e) => updateExtraSettings({ showDynamicIsland: e.target.checked })}
+                className="w-5 h-5 accent-violet-500 cursor-pointer"
+              />
+            </label>
+
+            <label className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex items-center justify-between gap-3 cursor-pointer">
+              <div className="flex items-center gap-3">
+                <BatteryCharging className="w-4 h-4 text-amber-500 shrink-0" />
+                <div>
+                  <div className="text-sm font-semibold">Energiesparmodus</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Reduziert Hintergrund-Abfragen leicht
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.batterySaver}
+                onChange={(e) => updateExtraSettings({ batterySaver: e.target.checked })}
+                className="w-5 h-5 accent-amber-500 cursor-pointer"
+              />
+            </label>
+
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold">App-Icon Rahmen</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Glas-Rahmen um Home-Icons
+                </div>
+              </div>
+              <div className="flex gap-1.5">
+                {(['glass', 'classic'] as const).map((style) => (
+                  <button
+                    key={style}
+                    type="button"
+                    onClick={() => updateExtraSettings({ iconStyle: style })}
+                    className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                      prefs.iconStyle === style
+                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950'
+                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {style === 'glass' ? 'Glas' : 'Pur'}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </section>

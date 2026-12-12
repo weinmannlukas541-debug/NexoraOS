@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import schemaSql from '../../supabase/schema.sql?raw';
 import migrationV2Sql from '../../supabase/migration_v2.sql?raw';
+import migrationV3Sql from '../../supabase/migration_v3.sql?raw';
 import {
   AuthState,
   ChatMessage,
@@ -21,7 +22,7 @@ const SUPABASE_KEY =
 const SESSION_TOKEN_KEY = 'nexora_session_token_v1';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const CHAT_TTL_MS = 24 * 60 * 60 * 1000;
-const DEFAULT_WALLPAPER = '/src/assets/images/wallpaper_aurora_blue_1796757571298.jpg';
+const DEFAULT_WALLPAPER = '/src/assets/images/wallpaper_v2_prism_1797068789442.jpg';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: { persistSession: false, autoRefreshToken: false },
@@ -282,6 +283,38 @@ export async function adminSetSystemClock(input: {
 
 export function getMigrationV2Sql(): string {
   return migrationV2Sql;
+}
+
+export function getMigrationV3Sql(): string {
+  return migrationV3Sql;
+}
+
+export async function completeV2Update(): Promise<NexoraUser | null> {
+  const tokenHash = await getTokenHash();
+  if (!tokenHash) return null;
+  try {
+    const res = await callRpc<{ user: NexoraUser }>('nexora_complete_v2_update', {
+      p_token_hash: tokenHash,
+      p_now: Date.now(),
+    });
+    return res.user;
+  } catch {
+    return null;
+  }
+}
+
+export async function markThreadRead(partnerId: string): Promise<void> {
+  const tokenHash = await getTokenHash();
+  if (!tokenHash) return;
+  try {
+    await callRpc('nexora_mark_thread_read', {
+      p_token_hash: tokenHash,
+      p_partner_id: partnerId,
+      p_now: Date.now(),
+    });
+  } catch {
+    // ignore if migration_v3 has not been executed yet
+  }
 }
 
 export async function resetDeviceAccount(): Promise<NexoraUser> {

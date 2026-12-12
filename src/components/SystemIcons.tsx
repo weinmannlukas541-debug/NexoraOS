@@ -4,7 +4,7 @@ export function AppStoreIcon({ className = 'w-14 h-14' }: { className?: string }
   return (
     <svg viewBox="0 0 120 120" className={className} aria-hidden="true">
       <defs>
-        <linearGradient id="nexoraAppStoreGrad" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id="nexoraAppStoreGrad" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stopColor="#38bdf8" />
           <stop offset="100%" stopColor="#1d4ed8" />
         </linearGradient>
@@ -18,8 +18,6 @@ export function AppStoreIcon({ className = 'w-14 h-14' }: { className?: string }
         strokeLinejoin="round"
         fill="none"
       />
-      <circle cx="34" cy="78" r="2" fill="#ffffff" />
-      <circle cx="86" cy="78" r="2" fill="#ffffff" />
     </svg>
   );
 }
@@ -47,7 +45,7 @@ export function SettingsIcon({ className = 'w-14 h-14' }: { className?: string }
     <svg viewBox="0 0 120 120" className={className} aria-hidden="true">
       <defs>
         <linearGradient id="nexoraSettingsGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#d4d4d8" />
+          <stop offset="0%" stopColor="#e4e4e7" />
           <stop offset="100%" stopColor="#71717a" />
         </linearGradient>
       </defs>
@@ -120,6 +118,76 @@ export function NotesIcon({ className = 'w-14 h-14' }: { className?: string }) {
       <line x1="18" y1="58" x2="102" y2="58" stroke="#e4e4e7" strokeWidth="4" strokeLinecap="round" />
       <line x1="18" y1="76" x2="102" y2="76" stroke="#e4e4e7" strokeWidth="4" strokeLinecap="round" />
       <line x1="18" y1="94" x2="78" y2="94" stroke="#e4e4e7" strokeWidth="4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function WeatherIcon({ className = 'w-14 h-14' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 120 120" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id="nexoraWeatherGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#0ea5e9" />
+          <stop offset="100%" stopColor="#1e3a8a" />
+        </linearGradient>
+      </defs>
+      <rect width="120" height="120" rx="28" fill="url(#nexoraWeatherGrad)" />
+      <circle cx="72" cy="46" r="18" fill="#fbbf24" />
+      <path
+        d="M35 84h46a16 16 0 0 0 2-31.9A22 22 0 0 0 40 48a18 18 0 0 0-5 36z"
+        fill="#ffffff"
+      />
+    </svg>
+  );
+}
+
+export function MusicIcon({ className = 'w-14 h-14' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 120 120" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id="nexoraMusicGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#fb7185" />
+          <stop offset="100%" stopColor="#e11d48" />
+        </linearGradient>
+      </defs>
+      <rect width="120" height="120" rx="28" fill="url(#nexoraMusicGrad)" />
+      <path
+        d="M46 78V36l40-8v44"
+        fill="none"
+        stroke="#ffffff"
+        strokeWidth="8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="38" cy="82" r="11" fill="#ffffff" />
+      <circle cx="78" cy="74" r="11" fill="#ffffff" />
+    </svg>
+  );
+}
+
+export function PhotosIcon({ className = 'w-14 h-14' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 120 120" className={className} aria-hidden="true">
+      <rect width="120" height="120" rx="28" fill="#ffffff" />
+      <circle cx="60" cy="34" r="15" fill="#fb7185" opacity="0.88" />
+      <circle cx="84" cy="50" r="15" fill="#f59e0b" opacity="0.88" />
+      <circle cx="80" cy="78" r="15" fill="#34d399" opacity="0.88" />
+      <circle cx="40" cy="78" r="15" fill="#38bdf8" opacity="0.88" />
+      <circle cx="36" cy="50" r="15" fill="#a78bfa" opacity="0.88" />
+      <circle cx="60" cy="60" r="10" fill="#ffffff" />
+    </svg>
+  );
+}
+
+export function FilesIcon({ className = 'w-14 h-14' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 120 120" className={className} aria-hidden="true">
+      <rect width="120" height="120" rx="28" fill="#f8fafc" />
+      <path
+        d="M24 38c0-6.6 5.4-12 12-12h16l8 9h28c6.6 0 12 5.4 12 12v39c0 6.6-5.4 12-12 12H36c-6.6 0-12-5.4-12-12V38z"
+        fill="#38bdf8"
+      />
+      <rect x="24" y="45" width="76" height="47" rx="12" fill="#0284c7" />
     </svg>
   );
 }

@@ -5,11 +5,12 @@ import { loginAccount, registerAccount } from '../lib/nexoraSupabase';
 import { AuthState } from '../types';
 
 interface AuthGateProps {
+  initialMode?: 'register' | 'login';
   onAuthenticated: (auth: AuthState) => void;
 }
 
-export function AuthGate({ onAuthenticated }: AuthGateProps) {
-  const [mode, setMode] = useState<'register' | 'login'>('register');
+export function AuthGate({ initialMode = 'register', onAuthenticated }: AuthGateProps) {
+  const [mode, setMode] = useState<'register' | 'login'>(initialMode);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -35,10 +36,10 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   return (
     <div className="min-h-screen w-full relative overflow-hidden bg-slate-950 text-white flex items-center justify-center p-4 sm:p-8">
       <img
-        src="/src/assets/images/wallpaper_aurora_blue_1796757571298.jpg"
-        alt="NexoraOS Hintergrund"
+        src="/src/assets/images/wallpaper_v2_prism_1797068789442.jpg"
+        alt="NexoraOS V.2 Hintergrund"
         referrerPolicy="no-referrer"
-        className="absolute inset-0 w-full h-full object-cover opacity-70 scale-105"
+        className="absolute inset-0 w-full h-full object-cover opacity-75 scale-105"
       />
       <div className="absolute inset-0 bg-gradient-to-b from-slate-950/60 via-slate-950/50 to-slate-950/85 backdrop-blur-2xl" />
 
@@ -49,15 +50,15 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
         className="relative z-10 w-full max-w-md rounded-3xl bg-white/10 backdrop-blur-3xl border border-white/20 shadow-2xl p-6 sm:p-8"
       >
         <div className="flex flex-col items-center text-center mb-7">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-b from-sky-400 to-blue-600 shadow-lg shadow-blue-500/30 flex items-center justify-center mb-4">
+          <div className="w-16 h-16 rounded-2xl bg-gradient-to-b from-sky-400 via-blue-600 to-indigo-700 shadow-lg shadow-blue-500/30 flex items-center justify-center mb-4">
             <Smartphone className="w-8 h-8 text-white" />
           </div>
           <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-white">
-            NexoraOS 1.0v
+            NexoraOS V.2
           </h1>
           <p className="mt-1.5 text-sm text-slate-200/85">
             {mode === 'register'
-              ? 'Account erstellen und direkt mit dem Einrichten starten.'
+              ? 'Account erstellen und sofort mit V.2 starten – kein Update nötig.'
               : 'Mit deinem NexoraOS Account anmelden.'}
           </p>
         </div>
@@ -89,7 +90,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Anmelden
+            Einloggen
           </button>
         </div>
 
@@ -153,7 +154,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                 ? 'Bitte warten...'
                 : mode === 'register'
                 ? 'Account erstellen & Einrichten'
-                : 'Anmelden'}
+                : 'Einloggen'}
             </span>
             <ArrowRight className="w-4 h-4" />
           </button>

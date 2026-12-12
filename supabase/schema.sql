@@ -16,11 +16,14 @@ CREATE TABLE IF NOT EXISTS public.nexora_users (
   theme_mode text NOT NULL DEFAULT 'light',
   is_setup_complete boolean NOT NULL DEFAULT false,
   created_at bigint NOT NULL,
+  os_version text NOT NULL DEFAULT '1.0',
   preferences jsonb NOT NULL DEFAULT '{}'::jsonb
 );
 
 ALTER TABLE public.nexora_users
 ADD COLUMN IF NOT EXISTS preferences jsonb NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE public.nexora_users
+ADD COLUMN IF NOT EXISTS os_version text NOT NULL DEFAULT '1.0';
 
 CREATE TABLE IF NOT EXISTS public.nexora_system_clock (
   id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
@@ -65,12 +68,17 @@ CREATE TABLE IF NOT EXISTS public.nexora_messages (
   duration_sec double precision,
   deleted_by_sender boolean NOT NULL DEFAULT false,
   deleted_by_receiver boolean NOT NULL DEFAULT false,
+  is_read boolean NOT NULL DEFAULT false,
   created_at bigint NOT NULL,
   expires_at bigint NOT NULL
 );
 
+ALTER TABLE public.nexora_messages
+ADD COLUMN IF NOT EXISTS is_read boolean NOT NULL DEFAULT false;
+
 CREATE INDEX IF NOT EXISTS idx_nexora_messages_expires ON public.nexora_messages(expires_at);
 CREATE INDEX IF NOT EXISTS idx_nexora_messages_pair ON public.nexora_messages(sender_id, receiver_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_nexora_messages_unread ON public.nexora_messages(receiver_id, is_read) WHERE is_read = false;
 
 -- Lock down direct table access via RLS (all access flows through validated RPCs)
 ALTER TABLE public.nexora_meta ENABLE ROW LEVEL SECURITY;
@@ -509,6 +517,7 @@ AS $$
     'themeMode', u.theme_mode,
     'isSetupComplete', u.is_setup_complete,
     'createdAt', u.created_at,
+    'osVersion', COALESCE(u.os_version, '1.0'),
     'preferences', COALESCE(u.preferences, '{}'::jsonb)
   );
 $$;
@@ -582,9 +591,9 @@ BEGIN
   END IF;
 
   INSERT INTO public.nexora_users (
-    username, username_lower, password_hash, phone_number, wallpaper, theme_mode, is_setup_complete, created_at
+    username, username_lower, password_hash, phone_number, wallpaper, theme_mode, is_setup_complete, os_version, created_at
   ) VALUES (
-    v_clean, v_lower, extensions.crypt(p_password, extensions.gen_salt('bf')), v_phone, p_default_wallpaper, 'light', false, p_now
+    v_clean, v_lower, extensions.crypt(p_password, extensions.gen_salt('bf')), v_phone, p_default_wallpaper, 'light', false, '2.0', p_now
   )
   RETURNING * INTO v_user;
 
@@ -779,6 +788,31 @@ BEGIN
 
   UPDATE public.nexora_users
   SET preferences = COALESCE(preferences, '{}'::jsonb) || COALESCE(p_preferences, '{}'::jsonb)
+  WHERE id = v_uid
+  RETURNING * INTO v_user;
+
+  RETURN jsonb_build_object('user', public._nexora_map_user(v_user));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.nexora_complete_v2_update(
+  p_token_hash text,
+  p_now bigint
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_uid uuid;
+  v_user public.nexora_users;
+BEGIN
+  SELECT user_id INTO v_uid FROM public._nexora_get_active_session(p_token_hash, p_now);
+  IF v_uid IS NULL THEN RAISE EXCEPTION 'Nicht angemeldet.'; END IF;
+
+  UPDATE public.nexora_users
+  SET os_version = '2.0'
   WHERE id = v_uid
   RETURNING * INTO v_user;
 
@@ -1156,21 +1190,38 @@ BEGIN
 
   PERFORM public.nexora_cleanup(p_now);
 
-  WITH ranked AS (
-    SELECT DISTINCT ON (CASE WHEN m.sender_id = v_uid THEN m.receiver_id ELSE m.sender_id END)
-      u.id::text AS id,
-      u.username,
-      u.phone_number AS "phoneNumber",
-      m.type AS "lastMessageType",
-      CASE WHEN m.type = 'voice' THEN 'Sprachnachricht' ELSE left(COALESCE(m.text_content, ''), 80) END AS "lastMessagePreview",
-      m.created_at AS "lastMessageAt",
-      m.expires_at AS "expiresAt"
+  WITH visible_msgs AS (
+    SELECT
+      m.*,
+      CASE WHEN m.sender_id = v_uid THEN m.receiver_id ELSE m.sender_id END AS partner_id
     FROM public.nexora_messages m
-    JOIN public.nexora_users u ON u.id = CASE WHEN m.sender_id = v_uid THEN m.receiver_id ELSE m.sender_id END
     WHERE m.expires_at > p_now
       AND ((m.sender_id = v_uid AND m.deleted_by_sender = false)
         OR (m.receiver_id = v_uid AND m.deleted_by_receiver = false))
-    ORDER BY (CASE WHEN m.sender_id = v_uid THEN m.receiver_id ELSE m.sender_id END), m.created_at DESC
+  ),
+  unread_counts AS (
+    SELECT
+      sender_id AS partner_id,
+      COUNT(*)::int AS unread_count
+    FROM visible_msgs
+    WHERE receiver_id = v_uid AND is_read = false
+    GROUP BY sender_id
+  ),
+  ranked AS (
+    SELECT DISTINCT ON (vm.partner_id)
+      u.id::text AS id,
+      u.username,
+      u.phone_number AS "phoneNumber",
+      vm.sender_id::text AS "lastSenderId",
+      vm.type AS "lastMessageType",
+      CASE WHEN vm.type = 'voice' THEN 'Sprachnachricht' ELSE left(COALESCE(vm.text_content, ''), 80) END AS "lastMessagePreview",
+      vm.created_at AS "lastMessageAt",
+      vm.expires_at AS "expiresAt",
+      COALESCE(uc.unread_count, 0) AS "unreadCount"
+    FROM visible_msgs vm
+    JOIN public.nexora_users u ON u.id = vm.partner_id
+    LEFT JOIN unread_counts uc ON uc.partner_id = vm.partner_id
+    ORDER BY vm.partner_id, vm.created_at DESC
   )
   SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r."lastMessageAt" DESC), '[]'::jsonb)
   INTO v_threads
@@ -1199,6 +1250,13 @@ BEGIN
 
   SELECT * INTO v_partner FROM public.nexora_users WHERE id = v_pid LIMIT 1;
   IF v_partner.id IS NULL THEN RAISE EXCEPTION 'Kontakt nicht gefunden.'; END IF;
+
+  UPDATE public.nexora_messages
+  SET is_read = true
+  WHERE sender_id = v_pid
+    AND receiver_id = v_uid
+    AND is_read = false
+    AND expires_at > p_now;
 
   SELECT COALESCE(
     jsonb_agg(
@@ -1236,6 +1294,33 @@ BEGIN
     ),
     'messages', v_messages
   );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.nexora_mark_thread_read(
+  p_token_hash text,
+  p_partner_id text,
+  p_now bigint
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_uid uuid;
+  v_pid uuid := p_partner_id::uuid;
+BEGIN
+  SELECT user_id INTO v_uid FROM public._nexora_get_active_session(p_token_hash, p_now);
+  IF v_uid IS NULL THEN RAISE EXCEPTION 'Nicht angemeldet.'; END IF;
+
+  UPDATE public.nexora_messages
+  SET is_read = true
+  WHERE sender_id = v_pid
+    AND receiver_id = v_uid
+    AND is_read = false;
+
+  RETURN jsonb_build_object('ok', true);
 END;
 $$;
 

@@ -1,5 +1,6 @@
 export type AccentColorId = 'sky' | 'emerald' | 'violet' | 'amber' | 'rose';
 export type FontScaleId = 'sm' | 'md' | 'lg';
+export type IconStyleId = 'glass' | 'classic';
 
 export interface UserPreferences {
   brightness: number; // 35..100
@@ -11,6 +12,13 @@ export interface UserPreferences {
   doNotDisturb: boolean;
   airplaneMode: boolean;
   reduceMotion: boolean;
+  // NexoraOS V.2 settings
+  showWidgets: boolean;
+  showDynamicIsland: boolean;
+  messageNotifications: boolean;
+  notificationSound: boolean;
+  iconStyle: IconStyleId;
+  batterySaver: boolean;
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
@@ -23,6 +31,12 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   doNotDisturb: false,
   airplaneMode: false,
   reduceMotion: false,
+  showWidgets: true,
+  showDynamicIsland: true,
+  messageNotifications: true,
+  notificationSound: true,
+  iconStyle: 'glass',
+  batterySaver: false,
 };
 
 export interface SystemClockState {
@@ -41,6 +55,7 @@ export interface NexoraUser {
   themeMode: 'light' | 'dark';
   isSetupComplete: boolean;
   createdAt: number;
+  osVersion?: string;
   preferences?: Partial<UserPreferences>;
 }
 
@@ -70,10 +85,12 @@ export interface ChatPartner {
   id: string;
   username: string;
   phoneNumber: string;
+  lastSenderId?: string;
   lastMessageType: 'text' | 'voice';
   lastMessagePreview: string;
   lastMessageAt: number;
   expiresAt: number;
+  unreadCount?: number;
 }
 
 export interface ChatMessage {
@@ -90,6 +107,24 @@ export interface ChatMessage {
   expiresAt: number;
 }
 
+export interface MessageNotificationItem {
+  id: string;
+  partnerId: string;
+  senderUsername: string;
+  senderPhone: string;
+  preview: string;
+  type: 'text' | 'voice';
+  createdAt: number;
+}
+
+export interface NowPlayingState {
+  trackId: string;
+  title: string;
+  artist: string;
+  isPlaying: boolean;
+  accentHex: string;
+}
+
 export interface WallpaperOption {
   id: string;
   name: string;
@@ -98,6 +133,18 @@ export interface WallpaperOption {
 }
 
 export const BUILTIN_WALLPAPERS: WallpaperOption[] = [
+  {
+    id: 'v2-prism',
+    name: 'V.2 Prisma Glas',
+    src: '/src/assets/images/wallpaper_v2_prism_1797068789442.jpg',
+    isDarkBackdrop: true,
+  },
+  {
+    id: 'v2-horizon',
+    name: 'V.2 Horizon Titan',
+    src: '/src/assets/images/wallpaper_v2_horizon_1797068788883.jpg',
+    isDarkBackdrop: true,
+  },
   {
     id: 'aurora-blue',
     name: 'Aurora Saphir',

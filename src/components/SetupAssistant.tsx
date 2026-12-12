@@ -62,7 +62,7 @@ export function SetupAssistant({ user, onComplete }: SetupAssistantProps) {
       <div className="relative z-10 w-full max-w-xl rounded-3xl bg-white/95 dark:bg-slate-900/95 text-slate-900 dark:text-slate-100 shadow-2xl border border-white/25 overflow-hidden">
         <div className="px-6 pt-6 pb-2 flex items-center justify-between">
           <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            NexoraOS 1.0v Einrichten · Schritt {step} von 3
+            NexoraOS V.2 Einrichten · Schritt {step} von 3
           </span>
           <div className="flex gap-1.5">
             {[1, 2, 3].map((idx) => (

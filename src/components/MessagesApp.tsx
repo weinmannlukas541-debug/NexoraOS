@@ -26,6 +26,10 @@ import { ChatMessage, ChatPartner, NexoraUser } from '../types';
 interface MessagesAppProps {
   user: NexoraUser;
   airplaneMode?: boolean;
+  initialPartnerId?: string | null;
+  unreadByPartner?: Record<string, number>;
+  onThreadOpened?: (partnerId: string) => void;
+  onMessageSent?: (partnerId: string, createdAt: number) => void;
 }
 
 interface PartnerSummary {
@@ -137,7 +141,14 @@ function VoiceBubble({
   );
 }
 
-export function MessagesApp({ user, airplaneMode = false }: MessagesAppProps) {
+export function MessagesApp({
+  user,
+  airplaneMode = false,
+  initialPartnerId = null,
+  unreadByPartner = {},
+  onThreadOpened,
+  onMessageSent,
+}: MessagesAppProps) {
   const [threads, setThreads] = useState<ChatPartner[]>([]);
   const [activePartner, setActivePartner] = useState<PartnerSummary | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -168,15 +179,19 @@ export function MessagesApp({ user, airplaneMode = false }: MessagesAppProps) {
     }
   }, []);
 
-  const loadThread = useCallback(async (partnerId: string) => {
-    try {
-      const res = await fetchThread(partnerId);
-      setActivePartner(res.partner);
-      setMessages(res.messages || []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Chat konnte nicht geladen werden.');
-    }
-  }, []);
+  const loadThread = useCallback(
+    async (partnerId: string) => {
+      try {
+        const res = await fetchThread(partnerId);
+        setActivePartner(res.partner);
+        setMessages(res.messages || []);
+        onThreadOpened?.(partnerId);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Chat konnte nicht geladen werden.');
+      }
+    },
+    [onThreadOpened]
+  );
 
   useEffect(() => {
     void loadThreads();
@@ -198,6 +213,11 @@ export function MessagesApp({ user, airplaneMode = false }: MessagesAppProps) {
     }, 2500);
     return () => window.clearInterval(timer);
   }, [activePartnerId, loadThread]);
+
+  useEffect(() => {
+    if (!initialPartnerId) return;
+    void loadThread(initialPartnerId);
+  }, [initialPartnerId, loadThread]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -241,6 +261,7 @@ export function MessagesApp({ user, airplaneMode = false }: MessagesAppProps) {
       setMessages((prev) =>
         prev.some((m) => m.id === message.id) ? prev : [...prev, message]
       );
+      onMessageSent?.(activePartner.id, message.createdAt);
       void loadThreads();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Nachricht konnte nicht gesendet werden.');
@@ -305,6 +326,7 @@ export function MessagesApp({ user, airplaneMode = false }: MessagesAppProps) {
             setMessages((prev) =>
               prev.some((m) => m.id === message.id) ? prev : [...prev, message]
             );
+            onMessageSent?.(activePartner.id, message.createdAt);
             void loadThreads();
           } catch (err) {
             setError(
@@ -434,6 +456,7 @@ export function MessagesApp({ user, airplaneMode = false }: MessagesAppProps) {
           ) : (
             threads.map((t) => {
               const active = activePartner?.id === t.id;
+              const unread = active ? 0 : unreadByPartner[t.id] ?? t.unreadCount ?? 0;
               return (
                 <button
                   key={t.id}
@@ -451,17 +474,34 @@ export function MessagesApp({ user, airplaneMode = false }: MessagesAppProps) {
                       : 'hover:bg-slate-50 dark:hover:bg-slate-900/60'
                   }`}
                 >
-                  <div className="w-11 h-11 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 text-white font-display font-bold flex items-center justify-center shrink-0">
+                  <div className="relative w-11 h-11 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 text-white font-display font-bold flex items-center justify-center shrink-0">
                     {t.username.slice(0, 2).toUpperCase()}
+                    {unread > 0 && (
+                      <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1.5 rounded-full bg-rose-500 text-white text-[11px] font-bold font-mono-num flex items-center justify-center shadow-sm">
+                        {unread > 99 ? '99+' : unread}
+                      </span>
+                    )}
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-sm truncate">{t.username}</span>
+                      <span
+                        className={`text-sm truncate ${
+                          unread > 0 ? 'font-bold text-slate-950 dark:text-white' : 'font-semibold'
+                        }`}
+                      >
+                        {t.username}
+                      </span>
                       <span className="text-[11px] text-slate-400 font-mono-num shrink-0">
                         {formatTime(t.lastMessageAt)}
                       </span>
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    <div
+                      className={`text-xs truncate mt-0.5 ${
+                        unread > 0
+                          ? 'text-slate-800 dark:text-slate-200 font-medium'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
                       {t.lastMessageType === 'voice' ? 'Sprachnachricht' : t.lastMessagePreview}
                     </div>
                   </div>
